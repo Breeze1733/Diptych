@@ -13,7 +13,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)]()
 [![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?style=flat-square&logo=dart&logoColor=white)]()
 [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)]()
-[![Version](https://img.shields.io/badge/Version-1.3.3-4B8BBE?style=flat-square)]()
+[![Version](https://img.shields.io/badge/Version-1.3.4-4B8BBE?style=flat-square)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)]()
 [![Repo Size](https://img.shields.io/github/repo-size/Breeze1733/Diptych?style=flat-square&label=repo%20size)]()
 [![Last Commit](https://img.shields.io/github/last-commit/Breeze1733/Diptych?style=flat-square&label=last%20commit)]()
@@ -81,7 +81,7 @@
 - 🗂️ **话题广场** — 创建话题、查看讨论、发布纯文字帖子及删除自己的帖子；发帖支持保存和恢复文字草稿；列表接口直接返回最近更新时间，避免逐条获取完整话题
 - 🪶 **纸页双联界面** — 暖白、墨蓝与陶土色统一全局风格；底部紧凑切换日记、话题与我的，日期栏紧凑单行；双联页固定一屏，4:3 封面与完整正文在各自纸页内部滚动，底部固定“展开日记与留言”入口。编辑、留言与回复在展开页内完成并更新，心情统一显示分数；双方未记录时左下角悬浮显示写日记入口。写日记以心情、照片、文字三张卡片填满一屏，心情单行排列，照片保留两行六格位置，多余照片与长文字分别在卡片内滚动；顶栏直接提供搜索、信箱和刷新，我的页面保留壁纸设置及检测连通性入口
 - 🎨 **壁纸定制** — 日记与话题分别设置壁纸；选图后按 9:16 裁剪，全屏预览提供壁纸与卡片不透明度两个滑动条，卡片不透明度在日记与话题间共用，点击“应用”后保存到本机并同步后端；可一键设为白色背景，该操作仅保存在本机并保留原壁纸，方便恢复
-- 📤 **串行预上传与画廊** — 选图即触发后台串行上传，单张图片按 1 MB 分片发送，失败分片和合并请求自动重试；支持上传进度、失败重试、移除和拖拽排序，以及全屏图片预览、缩放和保存；大图铺满预览区域，磨砂透明操作栏可点按图片隐藏或显示
+- 📤 **串行预上传与画廊** — 选图即触发后台串行上传，每张照片复用上传连接，初始分片为 1 MiB，近期传输较快时后续照片使用 4 MiB 分片，失败分片和合并请求自动重试；支持上传进度、失败重试、移除和拖拽排序，以及全屏图片预览、缩放和保存；大图铺满预览区域，磨砂透明操作栏可点按图片隐藏或显示
 - 🛡️ **草稿与上传结果复用** — 日记草稿按账号和日期隔离，照片使用稳定文件名，串行提交完整清单；保存文字、心情、混合本地/远程图片顺序、实况状态与已上传 URL。恢复时复用已完成的上传；无作者信息的旧草稿需手动确认后恢复。评论与话题帖子也支持文字草稿
 - 🪟 **小窗适配** — 在 Flutter 根组件中修正异常的 MediaQuery 顶部/底部 Insets，主页与日记布局根据窗口尺寸缩放
 - 🔋 **传输保活** — 上传、图片预缓存和更新下载分别持有保活租约；最后一个任务结束后才停止前台服务和释放 CPU WakeLock，仍运行的任务继续保留通知与进度
@@ -162,7 +162,7 @@ lib/
 │   ├── draft_service.dart     # 按账号隔离的草稿清单、稳定图片及旧草稿恢复
 │   ├── notification_service.dart # 通知持久化缓存与服务端队列同步
 │   ├── network_diagnostics_service.dart # 轻量网络探测、响应校验、超时与取消
-│   ├── storage_service.dart   # 1 MB 分片上传、局部重试、会话校验、合并及删除图片
+│   ├── storage_service.dart   # 1–4 MiB 分片上传、连接复用、局部重试、会话校验、合并及删除图片
 │   ├── topic_service.dart     # 话题 REST API
 │   └── update_service.dart    # 版本检测、APK 流式下载重连续传、安装及清理
 ├── utils/
@@ -222,16 +222,16 @@ lib/
 
 ### 环境要求
 
-- Flutter 稳定版 ≥ 3.47.0，随附 Dart SDK ≥ 3.13.0 且 < 4.0.0（当前验证环境：Flutter 3.47.9 / Dart 3.13.7；运行 `flutter --version` 确认）
+- Flutter 稳定版 ≥ 3.47.0，随附 Dart SDK ≥ 3.13.0 且 < 4.0.0（当前验证环境：Flutter 3.50.1 / Dart 3.14.0；运行 `flutter --version` 确认）
 - Android SDK Platform 37.0 与 Build-Tools `37.0.0`；应用及 Android 插件统一使用 `compileSdk = 37`，应用 `targetSdk` 保持 36，最低 Android 版本仍由 Flutter 的 `minSdkVersion` 决定
 - Android NDK `28.2.13676358`（构建配置指定）
-- JDK 25；应用 Java / Kotlin 编译目标为 25，项目 Gradle Wrapper 使用 Gradle 9.8.1（`bin` 发行包），Android Gradle Plugin 为 9.4.1，Kotlin Gradle Plugin 为 2.4.21。`image_cropper` 与 `open_filex` 的 Java 8 默认目标在根 Gradle 配置中统一为 25
+- JDK 25；应用 Java / Kotlin 编译目标为 25，项目 Gradle Wrapper 使用 Gradle 9.9.3（`bin` 发行包），Android Gradle Plugin 为 9.5.3，Kotlin Gradle Plugin 为 2.5.0。`image_cropper` 与 `open_filex` 的 Java 8 默认目标在根 Gradle 配置中统一为 25
 - 当前 Flutter Android 插件仍使用旧 DSL 与 Variant API，`android/gradle.properties` 保留 `android.newDsl=false` 和 `android.builtInKotlin=false` 兼容配置
 - `JAVA_HOME` 和 `PATH` 应指向 JDK 25，运行 `flutter doctor -v` 确认 Flutter 实际使用的 Java。项目使用 `jvmToolchain(25)` 明确应用的编译工具链；升级电脑 JDK 不会自动修改第三方插件的编译目标
 - JDK 25 下可设置 `GRADLE_OPTS=--enable-native-access=ALL-UNNAMED`，为 Gradle 启动进程的原生库加载提供所需权限，避免 `System::load` 的原生访问提示
-- 可用的自托管后端与 Android 真机或模拟器；当前 Android 构建仅包含 `arm64-v8a`，请使用 ARM64 设备或模拟器
+- 可用的自托管后端与 Android 真机或模拟器；发布 APK 支持 `armeabi-v7a`、`arm64-v8a` 和 `x86_64`
 
-Gradle Wrapper 使用 `https://services.gradle.org/distributions/gradle-9.8.1-bin.zip`，默认缓存在用户目录的 `.gradle/wrapper/dists/`。同一账号下，使用相同下载地址且未另设 `GRADLE_USER_HOME` 的项目会复用这份缓存；`bin` 与 `all` 下载地址不同，缓存分别保存。
+Gradle Wrapper 使用 `https://services.gradle.org/distributions/gradle-9.9.3-bin.zip`，默认缓存在用户目录的 `.gradle/wrapper/dists/`。同一账号下，使用相同下载地址且未另设 `GRADLE_USER_HOME` 的项目会复用这份缓存；`bin` 与 `all` 下载地址不同，缓存分别保存。
 
 ### 获取代码
 
@@ -284,7 +284,7 @@ flutter build apk --release
 
 产物路径：`build/app/outputs/flutter-apk/app-release.apk`
 
-上述工具链已在 Flutter 3.47.9 / Dart 3.13.7 / JDK 25 环境中通过 Release APK 构建验证。
+上述工具链已在 Flutter 3.50.1 / Dart 3.14.0 / JDK 25 环境中通过 Release APK 构建验证。
 
 ## 隐私与数据
 

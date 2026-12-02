@@ -1,4 +1,7 @@
-import 'package:flutter/material.dart';
+// table_calendar 3.x needs an SDK Material ancestor for its month navigation.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as legacy show Material, MaterialType;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:table_calendar/table_calendar.dart';
 
@@ -243,95 +246,100 @@ class _CalendarPickerState extends ConsumerState<CalendarPicker> {
                 ],
               ),
               const SizedBox(height: 8),
-              TableCalendar(
-                firstDay: CalendarPicker.firstDate,
-                lastDay: effectiveToday,
-                focusedDay: CalendarPicker.clampDate(_focusedDay),
-                currentDay: effectiveToday,
-                startingDayOfWeek: StartingDayOfWeek.monday,
-                rowHeight: 46,
-                daysOfWeekHeight: 28,
-                selectedDayPredicate: (day) =>
-                    DateHelper.isSameDay(_selectedDay, day),
-                onDaySelected: (selectedDay, focusedDay) {
-                  setState(() {
-                    _selectedDay = CalendarPicker.clampDate(selectedDay);
-                    _focusedDay = CalendarPicker.clampDate(focusedDay);
-                  });
-                },
-                onPageChanged: (focusedDay) {
-                  _focusedDay = CalendarPicker.clampDate(focusedDay);
-                },
-                headerStyle: HeaderStyle(
-                  formatButtonVisible: false,
-                  titleCentered: true,
-                  headerPadding: const EdgeInsets.symmetric(vertical: 4),
-                  leftChevronIcon: const Icon(
-                    Icons.chevron_left_rounded,
-                    color: AppTheme.textSecondary,
-                  ),
-                  rightChevronIcon: const Icon(
-                    Icons.chevron_right_rounded,
-                    color: AppTheme.textSecondary,
-                  ),
-                  titleTextStyle: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.textPrimary,
-                  ),
-                  titleTextFormatter: (date, locale) =>
-                      '${date.year}年${date.month}月',
-                ),
-                calendarBuilders: CalendarBuilders(
-                  dowBuilder: (context, day) {
-                    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-                    return Center(
-                      child: Text(
-                        weekdays[day.weekday - 1],
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ),
-                    );
+              legacy.Material(
+                type: legacy.MaterialType.transparency,
+                child: TableCalendar(
+                  firstDay: CalendarPicker.firstDate,
+                  lastDay: effectiveToday,
+                  focusedDay: CalendarPicker.clampDate(_focusedDay),
+                  currentDay: effectiveToday,
+                  startingDayOfWeek: StartingDayOfWeek.monday,
+                  rowHeight: 46,
+                  daysOfWeekHeight: 28,
+                  selectedDayPredicate: (day) =>
+                      DateHelper.isSameDay(_selectedDay, day),
+                  onDaySelected: (selectedDay, focusedDay) {
+                    setState(() {
+                      _selectedDay = CalendarPicker.clampDate(selectedDay);
+                      _focusedDay = CalendarPicker.clampDate(focusedDay);
+                    });
                   },
-                  defaultBuilder: (context, day, focusedDay) => _buildDayCell(
-                    day,
-                    markedDates,
-                    isSelected: false,
-                    isToday: false,
-                    isDisabled: false,
-                    userAName: userAName,
-                    userBName: userBName,
+                  onPageChanged: (focusedDay) {
+                    _focusedDay = CalendarPicker.clampDate(focusedDay);
+                  },
+                  headerStyle: HeaderStyle(
+                    formatButtonVisible: false,
+                    titleCentered: true,
+                    headerPadding: const EdgeInsets.symmetric(vertical: 4),
+                    leftChevronIcon: const Icon(
+                      Icons.chevron_left_rounded,
+                      color: AppTheme.textSecondary,
+                    ),
+                    rightChevronIcon: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppTheme.textSecondary,
+                    ),
+                    titleTextStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.textPrimary,
+                    ),
+                    titleTextFormatter: (date, locale) =>
+                        '${date.year}年${date.month}月',
                   ),
-                  selectedBuilder: (context, day, focusedDay) => _buildDayCell(
-                    day,
-                    markedDates,
-                    isSelected: true,
-                    isToday: DateHelper.isSameDay(day, effectiveToday),
-                    isDisabled: false,
-                    userAName: userAName,
-                    userBName: userBName,
-                  ),
-                  todayBuilder: (context, day, focusedDay) => _buildDayCell(
-                    day,
-                    markedDates,
-                    isSelected: DateHelper.isSameDay(day, _selectedDay),
-                    isToday: true,
-                    isDisabled: false,
-                    userAName: userAName,
-                    userBName: userBName,
-                  ),
-                  outsideBuilder: (context, day, focusedDay) =>
-                      const SizedBox.shrink(),
-                  disabledBuilder: (context, day, focusedDay) => _buildDayCell(
-                    day,
-                    markedDates,
-                    isSelected: false,
-                    isToday: false,
-                    isDisabled: true,
-                    userAName: userAName,
-                    userBName: userBName,
+                  calendarBuilders: CalendarBuilders(
+                    dowBuilder: (context, day) {
+                      const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+                      return Center(
+                        child: Text(
+                          weekdays[day.weekday - 1],
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      );
+                    },
+                    defaultBuilder: (context, day, focusedDay) => _buildDayCell(
+                      day,
+                      markedDates,
+                      isSelected: false,
+                      isToday: false,
+                      isDisabled: false,
+                      userAName: userAName,
+                      userBName: userBName,
+                    ),
+                    selectedBuilder: (context, day, focusedDay) =>
+                        _buildDayCell(
+                          day,
+                          markedDates,
+                          isSelected: true,
+                          isToday: DateHelper.isSameDay(day, effectiveToday),
+                          isDisabled: false,
+                          userAName: userAName,
+                          userBName: userBName,
+                        ),
+                    todayBuilder: (context, day, focusedDay) => _buildDayCell(
+                      day,
+                      markedDates,
+                      isSelected: DateHelper.isSameDay(day, _selectedDay),
+                      isToday: true,
+                      isDisabled: false,
+                      userAName: userAName,
+                      userBName: userBName,
+                    ),
+                    outsideBuilder: (context, day, focusedDay) =>
+                        const SizedBox.shrink(),
+                    disabledBuilder: (context, day, focusedDay) =>
+                        _buildDayCell(
+                          day,
+                          markedDates,
+                          isSelected: false,
+                          isToday: false,
+                          isDisabled: true,
+                          userAName: userAName,
+                          userBName: userBName,
+                        ),
                   ),
                 ),
               ),

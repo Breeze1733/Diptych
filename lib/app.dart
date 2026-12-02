@@ -1,5 +1,4 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'constants/app_theme.dart';
@@ -25,14 +24,15 @@ class DiptychApp extends ConsumerWidget {
       title: 'Diptych',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [Locale('zh', 'CN')],
       locale: const Locale('zh', 'CN'),
       builder: (context, child) {
+        // table_calendar and wechat_assets_picker still read the SDK Material theme.
+        // ignore: deprecated_member_use
+        final content = MaterialUiCompatibilityBridge(
+          child: child ?? const SizedBox(),
+        );
         final mediaQuery = MediaQuery.of(context);
         final size = mediaQuery.size;
         final topPadding = mediaQuery.padding.top;
@@ -66,10 +66,10 @@ class DiptychApp extends ConsumerWidget {
                 bottom: safeBottom,
               ),
             ),
-            child: child ?? const SizedBox(),
+            child: content,
           );
         }
-        return child ?? const SizedBox();
+        return content;
       },
       home: autoLoginAsync.when(
         data: (_) {

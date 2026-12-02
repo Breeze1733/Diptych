@@ -235,11 +235,14 @@ class PrivateImageCache extends CacheManager {
     }
   }
 
-  Future<ImageMediaInfo?> getInfo(String url) async {
+  Future<ImageMediaInfo?> getInfo(
+    String url, {
+    bool withPreview = false,
+  }) async {
     if (_state.infos.containsKey(url)) return _state.infos[url];
     if (!supportsPreviews(url)) return null;
     if (_infoJobs.containsKey(url)) return _infoJobs[url]!;
-    final job = _loadInfo(url);
+    final job = _loadInfo(url, withPreview: withPreview);
     _infoJobs[url] = job;
     try {
       return await job;
@@ -248,7 +251,11 @@ class PrivateImageCache extends CacheManager {
     }
   }
 
-  Future<ImageMediaInfo?> _loadInfo(String url) async {
+  Future<ImageMediaInfo?> _loadInfo(
+    String url, {
+    required bool withPreview,
+  }) async {
+    final revision = AuthSession.revision;
     try {
       final persisted = await super.getFileFromCache(_infoKey(url));
       if (persisted != null) {
@@ -256,9 +263,20 @@ class PrivateImageCache extends CacheManager {
           jsonDecode(await persisted.file.readAsString())
               as Map<String, dynamic>,
         );
+        AuthSession.ensureRevision(revision);
         _state.infos[url] = info;
         return info;
       }
+      AuthSession.ensureRevision(revision);
+      if (withPreview) {
+        // The widget, background preload and badge join the same cache-keyed
+        // transfer. Its headers usually supply all the metadata we need.
+        await getSingleFile(url);
+        AuthSession.ensureRevision(revision);
+        final info = mediaInfo(url);
+        if (info != null) return info;
+      }
+      // A legacy disk-cached preview may have no companion metadata.
       final response = await super.downloadFile(
         ImageRequestUrls.variant(url, 'info'),
         key: 'info-response:$url',
@@ -269,6 +287,7 @@ class PrivateImageCache extends CacheManager {
       final info = ImageMediaInfo.fromJson(
         body['data'] as Map<String, dynamic>,
       );
+      AuthSession.ensureRevision(revision);
       await _state.recordInfo(url, info);
       return info;
     } catch (_) {

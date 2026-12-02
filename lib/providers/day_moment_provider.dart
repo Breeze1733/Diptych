@@ -31,7 +31,9 @@ Future<({T? value, Object? error})> _capture<T>(Future<T> future) async {
 
 /// 异步并行预加载当天日记的所有图片（双方所有图片），切后台不断流
 void preloadDayImages(List<Moment> moments) {
-  final targetUrls = <String>{};
+  final targetUrls = <String>{
+    for (final m in moments) if (m.imageUrls.isNotEmpty) m.imageUrls.first,
+  };
   for (final m in moments) {
     for (final url in m.imageUrls) {
       if (url.isNotEmpty) targetUrls.add(url);
@@ -91,10 +93,8 @@ Future<void> _runPreloadWorker() async {
   );
   try {
     while (_pendingPreloadUrls.isNotEmpty) {
-      // Do not put the whole diary ahead of a user's explicit original request.
-      final currentBatch = _pendingPreloadUrls
-          .take(PrivateImageCache.maxConcurrentDownloads)
-          .toList();
+      // Leave four of the six download slots available to visible photos.
+      final currentBatch = _pendingPreloadUrls.take(2).toList();
       _pendingPreloadUrls.removeAll(currentBatch);
       _inFlightPreloadUrls.addAll(currentBatch);
 
@@ -105,7 +105,6 @@ Future<void> _runPreloadWorker() async {
         progress: _preloadDoneCount,
       );
 
-      // 整批入队，PrivateImageCache 默认仅拉取预览图，最多 6 个并发。
       await Future.wait(
         currentBatch.map((url) async {
           try {

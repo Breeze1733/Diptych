@@ -1,6 +1,6 @@
 import '../utils/motion_photo_helper.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
 import '../constants/app_theme.dart';
@@ -717,13 +717,15 @@ class _MomentCoverLiveBadgeState extends State<_MomentCoverLiveBadge> {
   void didUpdateWidget(_MomentCoverLiveBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
+      _isMotion = false;
       _checkMotion();
     }
   }
 
   Future<void> _checkMotion() async {
-    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(widget.url);
-    if (mounted) {
+    final url = widget.url;
+    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(url);
+    if (mounted && widget.url == url && isMotion != _isMotion) {
       setState(() => _isMotion = isMotion);
     }
   }

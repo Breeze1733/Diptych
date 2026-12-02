@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../utils/url_helper.dart';
 import '../utils/image_request_urls.dart';
 import '../constants/api_config.dart';
+import 'api_http_client.dart';
 import 'auth_session.dart';
 import 'http_request.dart';
 
@@ -53,9 +54,16 @@ class _ChunkMultipartRequestWithProgress extends http.MultipartRequest {
 class StorageService {
   static const String _baseUrl = ApiConfig.apiBaseUrl;
   final HttpRequests _http;
+  final http.Client Function() _uploadClientFactory;
   final _sessionRevision = AuthSession.revision;
+  static const _mib = 1024 * 1024;
+  DateTime? _lastFastChunk;
 
-  StorageService({HttpRequests? http}) : _http = http ?? HttpRequests();
+  StorageService({
+    HttpRequests? http,
+    http.Client Function()? uploadClientFactory,
+  }) : _http = http ?? HttpRequests(),
+       _uploadClientFactory = uploadClientFactory ?? ApiHttpClient.create;
 
   void _ensureSession() {
     if (AuthSession.revision != _sessionRevision) {
@@ -101,7 +109,7 @@ class StorageService {
     }
   }
 
-  /// 分片上传图片文件，返回下载 URL（单片 1MB，彻底规避网关超时，支持局部重试、主动熔断清理与合并）
+  /// 同一张照片的分片和合并共用连接，每个上传任务固定分片大小。
   Future<String> uploadImage(
     File file,
     String folder, {
@@ -115,8 +123,13 @@ class StorageService {
       throw Exception('文件为空或不存在');
     }
 
-    // 单片 1MB (1024 * 1024 字节)
-    const int chunkSize = 1024 * 1024;
+    // 网络情况未知时先用小片。近期传输能在半个超时窗口内发送 4 MiB 时再放大。
+    final fastChunk = _lastFastChunk;
+    final chunkSize =
+        fastChunk != null &&
+            DateTime.now().difference(fastChunk) < const Duration(minutes: 5)
+        ? 4 * _mib
+        : _mib;
     final totalChunks = (totalBytes / chunkSize).ceil();
 
     final uploadId =
@@ -129,6 +142,23 @@ class StorageService {
         .last;
 
     final raf = await file.open(mode: FileMode.read);
+    http.Client? connection;
+    Future<http.Response> send(
+      Future<http.Response> Function(http.Client) request,
+    ) async {
+      _ensureSession();
+      final client = connection ??= _uploadClientFactory();
+      try {
+        final response = await request(client)
+            .timeout(const Duration(seconds: 60));
+        _ensureSession();
+        return response;
+      } catch (_) {
+        client.close();
+        connection = null;
+        rethrow;
+      }
+    }
 
     try {
       onProgress?.call(0.0);
@@ -190,13 +220,12 @@ class StorageService {
               ),
             );
 
-            // 单个分片 60 秒超时，快速故障重试，绝不触发 Cloudflare 100 秒超时
-            final response = await runHttpRequest(
+            final timer = Stopwatch()..start();
+            final response = await send(
               (client) async =>
                   http.Response.fromStream(await client.send(request)),
-              timeout: const Duration(seconds: 60),
-              sessionRevision: _sessionRevision,
             );
+            timer.stop();
             if (response.statusCode < 200 || response.statusCode >= 300) {
               throw Exception('分片 $i 上传失败（${response.statusCode}）');
             }
@@ -205,10 +234,19 @@ class StorageService {
             if (decoded['ok'] != true) {
               throw Exception(decoded['error'] ?? '分片 $i 服务器返回失败');
             }
+            if (currentChunkSize >= _mib) {
+              final estimatedFourMiB =
+                  timer.elapsed * (4 * _mib / currentChunkSize);
+              final fast =
+                  attempts == 1 &&
+                  estimatedFourMiB <= const Duration(seconds: 30);
+              _lastFastChunk = fast ? DateTime.now() : null;
+            }
 
             // 当前分片成功，跳出重试循环进入下一分片
             break;
           } catch (e) {
+            _lastFastChunk = null;
             _ensureSession();
             if (isCancelled?.call() == true) {
               await abortUpload(uploadId);
@@ -243,16 +281,17 @@ class StorageService {
 
         mergeAttempts++;
         try {
-          final mergeRes = await _http.post(
-            Uri.parse('$_baseUrl/upload/merge'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'upload_id': uploadId,
-              'filename': fileName,
-              'total_chunks': totalChunks,
-              'folder': folder,
-            }),
-            timeout: const Duration(seconds: 60),
+          final mergeRes = await send(
+            (client) => client.post(
+              Uri.parse('$_baseUrl/upload/merge'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'upload_id': uploadId,
+                'filename': fileName,
+                'total_chunks': totalChunks,
+                'folder': folder,
+              }),
+            ),
           );
 
           if (mergeRes.statusCode < 200 || mergeRes.statusCode >= 300) {
@@ -284,6 +323,7 @@ class StorageService {
         }
       }
     } finally {
+      connection?.close();
       await raf.close();
     }
   }

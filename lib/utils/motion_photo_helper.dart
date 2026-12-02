@@ -52,14 +52,14 @@ class MotionPhotoHelper {
     if (url.isEmpty) return false;
     try {
       final cache = PrivateImageCache();
-      final info = await cache.getInfo(url);
+      final info = cache.mediaInfo(url);
       if (info != null) return info.isMotion;
       // Never fetch an original merely to detect whether a photo is live.
       final fileInfo = await cache.getOriginalFromCache(url);
       if (fileInfo != null) {
         return await isMotionPhoto(fileInfo.file);
       }
-      return false;
+      return (await cache.getInfo(url, withPreview: true))?.isMotion ?? false;
     } catch (_) {
       return false;
     }

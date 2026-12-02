@@ -1,6 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 图片上的操作层淡入淡出，隐藏后不拦截缩放和翻页手势。
 class ImagePreviewChrome extends StatelessWidget {

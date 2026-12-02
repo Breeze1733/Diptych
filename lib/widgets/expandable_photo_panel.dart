@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Collapsed photos keep a two-row viewport; expanded photos join page scrolling.
 class ExpandablePhotoPanel extends StatelessWidget {

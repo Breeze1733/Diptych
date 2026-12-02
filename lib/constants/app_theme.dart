@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 纸页双联：暖白纸张、墨蓝文字与克制的陶土色点缀。
 class AppTheme {

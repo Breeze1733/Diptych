@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -125,14 +125,16 @@ class _GalleryGridItemState extends State<_GalleryGridItem> {
   void didUpdateWidget(_GalleryGridItem oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.url != oldWidget.url) {
+      _isMotion = false;
       _checkMotion();
     }
   }
 
   Future<void> _checkMotion() async {
-    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(widget.url);
-    if (mounted && isMotion) {
-      setState(() => _isMotion = true);
+    final url = widget.url;
+    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(url);
+    if (mounted && widget.url == url && isMotion != _isMotion) {
+      setState(() => _isMotion = isMotion);
     }
   }
 
@@ -342,7 +344,7 @@ class _FullScreenImageState extends State<FullScreenImage> {
     if (file == null) {
       final url = widget.urls?[index] ?? widget.entries?[index].url;
       if (url == null) return;
-      final info = await _cache.getInfo(url);
+      final info = await _cache.getInfo(url, withPreview: true);
       if (mounted && _checkingIndex == index) {
         setState(() => _isMotionPhoto = info?.isMotion ?? false);
       }

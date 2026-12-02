@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/private_image_cache.dart';
 import 'image_download_placeholder.dart';
