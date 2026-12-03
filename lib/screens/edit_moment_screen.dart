@@ -300,32 +300,29 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
   }
 
   /// 用户新选取照片处理：接收选图器已封装好的 PhotoEntry 列表
-  Future<void> _handlePhotosAdded(List<PhotoEntry> newEntries) async {
+  Future<void> _handlePhotosAdded(Stream<PhotoEntry> newEntries) async {
     if (_isImportingPhotos || _isSaving) return;
     setState(() => _isImportingPhotos = true);
     try {
-      final processed = <PhotoEntry>[];
-      for (final entry in newEntries) {
-        if (!entry.isLocal || entry.file == null) {
-          processed.add(entry);
-          continue;
-        }
-        final still = !entry.uploadLive;
-        final file = still
-            ? await _draftStore.createStillImage(entry.file!)
-            : await _draftStore.importImage(entry.file!);
-        processed.add(
-          PhotoEntry.file(
+      await for (final entry in newEntries) {
+        if (!mounted) break;
+        var photo = entry;
+        if (entry.isLocal && entry.file != null) {
+          final file = entry.uploadLive
+              ? await _draftStore.importImage(entry.file!)
+              : await _draftStore.createStillImage(entry.file!);
+          photo = PhotoEntry.file(
             file,
-            isMotion: !still && entry.isMotion,
-            uploadLive: !still && entry.uploadLive,
-          ),
-        );
+            isMotion: entry.uploadLive && entry.isMotion,
+            uploadLive: entry.uploadLive,
+          );
+        }
+        if (!mounted) break;
+        setState(() => _photos.add(photo));
+        await _saveDraftInternal();
+        if (!mounted) break;
+        _uploads.enqueue([photo]);
       }
-      if (!mounted) return;
-      setState(() => _photos.addAll(processed));
-      _syncDraftImages();
-      _uploads.enqueue(processed);
     } catch (error) {
       debugPrint('导入照片失败: $error');
       if (mounted) {
@@ -367,14 +364,16 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
           else if (photo.url != null)
             photo.url!,
       ];
-      final result = await MomentSaveService(ref.read(apiServiceProvider)).save(
-        dateStr: _dateStr,
-        authorId: currentUser.uid,
-        imageUrls: imageUrls,
-        feeling: _feelingController.text.trim(),
-        mood: _mood,
-        existingMoment: widget.existingMoment,
-        allowSharedArchiveEdit: widget.allowSharedArchiveEdit,
+      final result = await _uploads.submitWithRecovery(
+        (replace) => MomentSaveService(ref.read(apiServiceProvider)).save(
+          dateStr: _dateStr,
+          authorId: currentUser.uid,
+          imageUrls: [for (final url in imageUrls) replace[url] ?? url],
+          feeling: _feelingController.text.trim(),
+          mood: _mood,
+          existingMoment: widget.existingMoment,
+          allowSharedArchiveEdit: widget.allowSharedArchiveEdit,
+        ),
       );
       // 远端记录确认成功后，清理被替换的旧资源。
       _hasSavedSuccessfully = true;
@@ -508,11 +507,16 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
       }
 
       final api = ref.read(apiServiceProvider);
-      var shared = await api.activateSharedMoment(
-        _dateStr,
-        blocks: initialBlocks,
-        importStandard: bringContent,
-      );
+      var shared = await _uploads.submitBlocks(initialBlocks, (blocks) {
+        initialBlocks
+          ..clear()
+          ..addAll(blocks);
+        return api.activateSharedMoment(
+          _dateStr,
+          blocks: blocks,
+          importStandard: bringContent,
+        );
+      });
 
       // 若对方恰好先一步完成激活，幂等 POST 会返回已有文档；把本地块
       // 基于最新版追加进去，不能因竞态静默丢掉已经确认带入的内容。
@@ -522,9 +526,9 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
           .toList(growable: false);
       if (missing.isNotEmpty) {
         try {
-          shared = await api.updateSharedMoment(
-            moment: shared,
-            blocks: [...shared.blocks, ...missing],
+          shared = await _uploads.submitBlocks(
+            [...shared.blocks, ...missing],
+            (blocks) => api.updateSharedMoment(moment: shared, blocks: blocks),
           );
         } on SharedMomentConflictException catch (conflict) {
           final latestIds = conflict.latest.blocks
@@ -535,9 +539,12 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
               .toList(growable: false);
           shared = missing.isEmpty
               ? conflict.latest
-              : await api.updateSharedMoment(
-                  moment: conflict.latest,
-                  blocks: [...conflict.latest.blocks, ...missing],
+              : await _uploads.submitBlocks(
+                  [...conflict.latest.blocks, ...missing],
+                  (blocks) => api.updateSharedMoment(
+                    moment: conflict.latest,
+                    blocks: blocks,
+                  ),
                 );
         }
       }

@@ -650,7 +650,7 @@ class DiptychAssetPicker {
         ),
       );
 
-  static Future<List<PhotoEntry>?> pickPhotos(
+  static Future<Stream<PhotoEntry>?> pickPhotos(
     BuildContext context, {
     int maxAssets = 999,
   }) async {
@@ -722,24 +722,26 @@ class DiptychAssetPicker {
       return null;
     }
 
-    final entries = <PhotoEntry>[];
+    return _readSelection(assets, Set.of(delegate.liveAssetIds));
+  }
+
+  static Stream<PhotoEntry> _readSelection(
+    List<AssetEntity> assets,
+    Set<String> liveIds,
+  ) async* {
     for (final asset in assets) {
       final file = await asset.originFile;
       if (file == null) {
         throw StateError('无法读取照片原文件，请先将照片下载到本机后重试');
       }
       final isMotion = await MotionPhotoHelper.isMotionPhoto(file);
-      final isLiveSelected = delegate.liveAssetIds.contains(asset.id);
-      entries.add(
-        PhotoEntry.file(
-          file,
-          isMotion: isMotion,
-          uploadLive: isMotion && isLiveSelected,
-        ),
+      final isLiveSelected = liveIds.contains(asset.id);
+      yield PhotoEntry.file(
+        file,
+        isMotion: isMotion,
+        uploadLive: isMotion && isLiveSelected,
       );
     }
-
-    return entries;
   }
 }
 

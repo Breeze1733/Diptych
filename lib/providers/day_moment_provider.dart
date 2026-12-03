@@ -15,8 +15,9 @@ import 'selected_date_provider.dart';
 
 /// 后台图片预加载队列管理：
 /// 异步并行下载未缓存图片，同时持有 CPU WakeLock 和前台通知保活服务，确保切后台时网络不中断
-final Set<String> _pendingPreloadUrls = {};
-final Set<String> _inFlightPreloadUrls = {};
+typedef _Preload = ({String url, bool thumbnail});
+final Set<_Preload> _pendingPreloadUrls = {};
+final Set<_Preload> _inFlightPreloadUrls = {};
 bool _isPreloadWorkerRunning = false;
 int _preloadTotalCount = 0;
 int _preloadDoneCount = 0;
@@ -31,41 +32,47 @@ Future<({T? value, Object? error})> _capture<T>(Future<T> future) async {
 
 /// 异步并行预加载当天日记的所有图片（双方所有图片），切后台不断流
 void preloadDayImages(List<Moment> moments) {
-  final targetUrls = <String>{
-    for (final m in moments) if (m.imageUrls.isNotEmpty) m.imageUrls.first,
+  final covers = {
+    for (final m in moments)
+      if (m.imageUrls.isNotEmpty) m.imageUrls.first,
   };
-  for (final m in moments) {
-    for (final url in m.imageUrls) {
-      if (url.isNotEmpty) targetUrls.add(url);
-    }
-  }
-
-  _preloadImageUrls(targetUrls);
+  _preloadImageUrls({
+    for (final url in covers) (url: url, thumbnail: false),
+    for (final m in moments)
+      for (final url in m.imageUrls)
+        if (!covers.contains(url)) (url: url, thumbnail: true),
+  });
 }
 
 void preloadSharedMomentImages(SharedMoment moment) {
-  _preloadImageUrls(
-    moment.blocks
-        .where((block) => block.type == SharedMomentBlockType.image)
-        .map((block) => block.imageUrl),
-  );
+  _preloadImageUrls({
+    for (final block in moment.blocks)
+      if (block.type == SharedMomentBlockType.image)
+        (url: block.imageUrl, thumbnail: false),
+  });
 }
 
-void _preloadImageUrls(Iterable<String> urls) {
-  final targetUrls = urls.where((url) => url.isNotEmpty).toSet();
+void _preloadImageUrls(Set<_Preload> targetUrls) {
   if (targetUrls.isEmpty) return;
 
   // 异步处理，绝不阻塞 UI 渲染
   Future(() async {
     final cacheManager = PrivateImageCache();
-    final newUrls = <String>[];
+    final newUrls = <_Preload>[];
 
     for (final url in targetUrls) {
-      if (_inFlightPreloadUrls.contains(url) ||
+      if (url.url.isEmpty ||
+          _inFlightPreloadUrls.contains(url) ||
           _pendingPreloadUrls.contains(url)) {
         continue;
       }
-      final fileInfo = await cacheManager.getFileFromCache(url);
+      final fileInfo =
+          await cacheManager.getFileFromCache(url.url) ??
+          (!url.thumbnail
+              ? null
+              : await cacheManager.getFileFromCache(
+                  cacheManager.thumbKey(url.url),
+                ));
       if (fileInfo == null) {
         newUrls.add(url);
       }
@@ -108,7 +115,15 @@ Future<void> _runPreloadWorker() async {
       await Future.wait(
         currentBatch.map((url) async {
           try {
-            await cacheManager.getSingleFile(url);
+            await cacheManager
+                .getFileStream(
+                  url.url,
+                  key: cacheManager.displayKey(
+                    url.url,
+                    thumbnail: url.thumbnail,
+                  ),
+                )
+                .drain<void>();
           } catch (_) {
           } finally {
             _inFlightPreloadUrls.remove(url);

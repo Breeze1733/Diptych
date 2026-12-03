@@ -40,7 +40,7 @@ class PhotoEntry {
 /// 已选图片 + 末尾一个灰色"+"框；点"+"可拍照或从相册多选，图片右上角可删除
 class PhotoGridPicker extends StatefulWidget {
   final List<PhotoEntry> entries;
-  final ValueChanged<List<PhotoEntry>> onAdded;
+  final Future<void> Function(Stream<PhotoEntry>) onAdded;
   final ValueChanged<int> onRemoved;
   final void Function(int oldIndex, int newIndex) onReordered;
   final PhotoUploadStatus Function(PhotoEntry entry)? statusProvider;
@@ -82,7 +82,7 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
   Offset? _dragPosition;
 
   List<PhotoEntry> get entries => widget.entries;
-  ValueChanged<List<PhotoEntry>> get onAdded => widget.onAdded;
+  Future<void> Function(Stream<PhotoEntry>) get onAdded => widget.onAdded;
   ValueChanged<int> get onRemoved => widget.onRemoved;
   void Function(int, int) get onReordered => widget.onReordered;
   PhotoUploadStatus Function(PhotoEntry)? get statusProvider =>
@@ -171,9 +171,11 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
       if (picked != null) {
         final file = File(picked.path);
         final isMotion = await MotionPhotoHelper.isMotionPhoto(file);
-        onAdded([
-          PhotoEntry.file(file, isMotion: isMotion, uploadLive: isMotion),
-        ]);
+        await onAdded(
+          Stream.value(
+            PhotoEntry.file(file, isMotion: isMotion, uploadLive: isMotion),
+          ),
+        );
       }
     } else {
       try {
@@ -181,8 +183,8 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
           context,
           maxAssets: 999, // 不限图片张数，支持海量多选
         );
-        if (pickedEntries != null && pickedEntries.isNotEmpty) {
-          onAdded(pickedEntries);
+        if (context.mounted && pickedEntries != null) {
+          await onAdded(pickedEntries);
         }
       } catch (e) {
         debugPrint('PhotoGridPicker.pickPhotos 异常: $e');
@@ -392,10 +394,23 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
     final progress = progressProvider?.call(entry);
     final borderColor = borderColorProvider?.call(index);
     final image = entry.isLocal
-        ? Image.file(entry.file!, fit: BoxFit.cover)
+        ? LayoutBuilder(
+            builder: (context, constraints) {
+              final pixels =
+                  (constraints.maxWidth *
+                          MediaQuery.devicePixelRatioOf(context))
+                      .ceil();
+              return Image.file(
+                entry.file!,
+                fit: BoxFit.cover,
+                cacheWidth: pixels > 0 ? pixels : null,
+              );
+            },
+          )
         : PrivateNetworkImage(
             imageUrl: entry.url!,
             usePreview: true,
+            thumbnail: true,
             fit: BoxFit.cover,
             placeholder: (_, url) => ImageDownloadPlaceholder(url: url),
             errorWidget: (_, _, _) => const Icon(

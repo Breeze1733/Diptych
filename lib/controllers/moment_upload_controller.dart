@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../services/storage_service.dart';
+import '../services/api_service.dart';
+import '../models/shared_moment.dart';
 import '../services/transfer_keep_alive.dart';
 import '../widgets/photo_grid_picker.dart';
 
@@ -104,22 +106,54 @@ class MomentUploadController extends ChangeNotifier {
     }
   }
 
-  /// 预上传图片可能在草稿保存期间被服务器清理；发布前确认并补传。
-  Future<void> prepareForPublish() async {
-    for (final entry in photos().where((p) => p.isLocal).toList()) {
-      if (_disposed) throw const UploadCancelledException();
-      final path = entry.file!.path;
-      final url = uploadedUrls[path];
-      if (url == null) continue;
-      final exists = await storage.originalExists(url);
-      if (_disposed) throw const UploadCancelledException();
-      if (!exists && uploadedUrls[path] == url) {
+  Future<T> submitWithRecovery<T>(
+    Future<T> Function(Map<String, String>) submit,
+  ) async {
+    try {
+      return await submit(const {});
+    } on MissingImagesException catch (error) {
+      final replacements = <String, String>{};
+      final stale = <String, String>{};
+      for (final entry in photos().where((p) => p.isLocal).toList()) {
+        if (_disposed) throw const UploadCancelledException();
+        final file = entry.file!;
+        final url = uploadedUrls[file.path];
+        if (url == null) continue;
+        final missing =
+            error.urls?.contains(url) ?? !await storage.originalExists(url);
+        if (missing && await file.exists()) stale[file.path] = url;
+      }
+      if (stale.isEmpty ||
+          (error.urls?.difference(stale.values.toSet()).isNotEmpty ?? false))
+        rethrow;
+      for (final path in stale.keys) {
         uploadedUrls.remove(path);
         uploadedIsLive.remove(path);
-        statuses.remove(path);
-        progress.remove(path);
       }
+      await prepareForPublish();
+      for (final item in stale.entries) {
+        final url = uploadedUrls[item.key];
+        if (url == null) throw StateError('补传失败，请重试');
+        replacements[item.value] = url;
+      }
+      return submit(replacements);
     }
+  }
+
+  Future<T> submitBlocks<T>(
+    List<SharedMomentBlock> blocks,
+    Future<T> Function(List<SharedMomentBlock>) submit,
+  ) => submitWithRecovery(
+    (replace) => submit([
+      for (final block in blocks)
+        if (replace.containsKey(block.imageUrl))
+          block.copyWith(imageUrl: replace[block.imageUrl])
+        else
+          block,
+    ]),
+  );
+
+  Future<void> prepareForPublish() async {
     if (_disposed) throw const UploadCancelledException();
     enqueue(photos());
     await waitForUploads();

@@ -16,6 +16,8 @@ class AuthSession {
   /// Consumers compare the emitted revision before clearing any UI state.
   static Stream<int> get invalidations => _invalidations.stream;
 
+  static final _changes = StreamController<int>.broadcast(sync: true);
+  static Stream<int> get changes => _changes.stream;
   static int get revision => _revision;
 
   static void ensureRevision(int expected) {
@@ -44,6 +46,7 @@ class AuthSession {
     _token = token;
     _expiresAt = expiresAt.toUtc();
     _revision++;
+    _changes.add(_revision);
     _expiryTimer?.cancel();
     final sessionRevision = _revision;
     _expiryTimer = Timer(
@@ -65,6 +68,7 @@ class AuthSession {
     _token = null;
     _expiresAt = null;
     _revision++;
+    _changes.add(_revision);
   }
 }
 

@@ -48,7 +48,10 @@ class MotionPhotoHelper {
   }
 
   /// 检查网络 URL 对应的本地缓存文件是否为实况照片
-  static Future<bool> isMotionPhotoUrl(String url) async {
+  static Future<bool> isMotionPhotoUrl(
+    String url, {
+    bool thumbnail = false,
+  }) async {
     if (url.isEmpty) return false;
     try {
       final cache = PrivateImageCache();
@@ -59,7 +62,12 @@ class MotionPhotoHelper {
       if (fileInfo != null) {
         return await isMotionPhoto(fileInfo.file);
       }
-      return (await cache.getInfo(url, withPreview: true))?.isMotion ?? false;
+      return (await cache.getInfo(
+            url,
+            withPreview: true,
+            thumbnail: thumbnail,
+          ))?.isMotion ??
+          false;
     } catch (_) {
       return false;
     }

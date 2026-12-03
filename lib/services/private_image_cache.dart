@@ -35,6 +35,7 @@ class PrivateImageCache extends CacheManager {
                  fileService: _PrivateFileService(_state),
                ),
        ) {
+    _sessionEvents = AuthSession.changes.listen((_) => _state.closeClient());
     _state.persistInfo = (url, info) async {
       await super.putFile(
         _infoKey(url),
@@ -68,14 +69,28 @@ class PrivateImageCache extends CacheManager {
   static final PrivateImageCache _instance = PrivateImageCache._();
   factory PrivateImageCache() => _instance;
 
+  late final StreamSubscription<int> _sessionEvents;
+  @override
+  Future<void> dispose() async {
+    await _sessionEvents.cancel();
+    _state.closeClient();
+    await super.dispose();
+  }
+
   ImageDownloadTracker get downloads => _state.downloads;
   Stream<String> get changes => _state.changes.stream;
   bool supportsPreviews(String url) => _state.supportsPreviews(url);
   ImageMediaInfo? mediaInfo(String url) => _state.infos[url];
   bool isOriginalKnown(String url) => _state.originals.contains(url);
   String originalDisplayKey(String url) => 'original:$url';
-  String displayKey(String url) =>
-      isOriginalKnown(url) ? originalDisplayKey(url) : _previewKey(url);
+  String thumbKey(String url) => 'thumb-v1-384:$url';
+  String _legacyThumbKey(String url) => 'thumb-v1-640:$url';
+  String displayKey(String url, {bool thumbnail = false}) =>
+      isOriginalKnown(url)
+      ? originalDisplayKey(url)
+      : !thumbnail
+      ? _previewKey(url)
+      : thumbKey(url);
   String progressKey(String url, {bool original = false}) =>
       original && supportsPreviews(url) ? 'original:$url' : url;
 
@@ -142,11 +157,25 @@ class PrivateImageCache extends CacheManager {
       return;
     }
     final preview = supportsPreviews(url);
+    final thumbnail = preview && key == thumbKey(url);
+    if (thumbnail) {
+      for (final cachedKey in [_previewKey(url), _legacyThumbKey(url)]) {
+        final cached = await super.getFileFromCache(cachedKey);
+        if (cached != null && cached.validTill.isAfter(DateTime.now())) {
+          yield cached;
+          return;
+        }
+      }
+    }
     downloads.queue(url);
     try {
       await for (final result in super.getFileStream(
-        preview ? ImageRequestUrls.variant(url, 'preview') : url,
-        key: preview ? _previewKey(url) : key ?? url,
+        preview
+            ? ImageRequestUrls.variant(url, 'preview', thumbnail: thumbnail)
+            : url,
+        key: preview
+            ? (thumbnail ? thumbKey(url) : _previewKey(url))
+            : key ?? url,
         headers: headers,
         withProgress: withProgress,
       )) {
@@ -238,11 +267,12 @@ class PrivateImageCache extends CacheManager {
   Future<ImageMediaInfo?> getInfo(
     String url, {
     bool withPreview = false,
+    bool thumbnail = false,
   }) async {
     if (_state.infos.containsKey(url)) return _state.infos[url];
     if (!supportsPreviews(url)) return null;
     if (_infoJobs.containsKey(url)) return _infoJobs[url]!;
-    final job = _loadInfo(url, withPreview: withPreview);
+    final job = _loadInfo(url, withPreview: withPreview, thumbnail: thumbnail);
     _infoJobs[url] = job;
     try {
       return await job;
@@ -254,6 +284,7 @@ class PrivateImageCache extends CacheManager {
   Future<ImageMediaInfo?> _loadInfo(
     String url, {
     required bool withPreview,
+    bool thumbnail = false,
   }) async {
     final revision = AuthSession.revision;
     try {
@@ -271,7 +302,10 @@ class PrivateImageCache extends CacheManager {
       if (withPreview) {
         // The widget, background preload and badge join the same cache-keyed
         // transfer. Its headers usually supply all the metadata we need.
-        await getSingleFile(url);
+        await getFileStream(
+          url,
+          key: displayKey(url, thumbnail: thumbnail),
+        ).firstWhere((event) => event is FileInfo);
         AuthSession.ensureRevision(revision);
         final info = mediaInfo(url);
         if (info != null) return info;
@@ -312,6 +346,8 @@ class PrivateImageCache extends CacheManager {
   Future<void> removeFile(String key) async {
     await super.removeFile(key);
     await super.removeFile(_previewKey(key));
+    await super.removeFile(thumbKey(key));
+    await super.removeFile(_legacyThumbKey(key));
     await super.removeFile(_infoKey(key));
     await super.removeFile('info-response:$key');
     _state.originals.remove(key);
@@ -335,6 +371,13 @@ class _ImageCacheState {
   }) : clientFactory = clientFactory ?? ApiHttpClient.create,
        supportsPreviews = supportsPreviews ?? ImageRequestUrls.supportsPreview;
   final http.Client Function() clientFactory;
+  http.Client? _client;
+  http.Client get client => _client ??= clientFactory();
+  void closeClient() {
+    _client?.close();
+    _client = null;
+  }
+
   final bool Function(String) supportsPreviews;
   final downloads = ImageDownloadTracker();
   final changes = StreamController<String>.broadcast();
@@ -381,9 +424,18 @@ class _PrivateFileService extends FileService {
     state.downloads.start(progressKey);
     for (var attempt = 0; attempt < 120; attempt++) {
       AuthSession.ensureRevision(revision);
-      final client = state.clientFactory();
+      final client = state.client;
+      final abort = Completer<void>();
+      void cancel() {
+        if (!abort.isCompleted) abort.complete();
+      }
+
       try {
-        final request = http.Request('GET', uri);
+        final request = http.AbortableRequest(
+          'GET',
+          uri,
+          abortTrigger: abort.future,
+        );
         if (headers != null) request.headers.addAll(headers);
         request.headers['Accept-Encoding'] = 'identity';
         final response = await client
@@ -391,14 +443,14 @@ class _PrivateFileService extends FileService {
             .timeout(
               _timeout,
               onTimeout: () {
-                client.close();
+                cancel();
                 throw TimeoutException('等待图片响应超时');
               },
             );
         AuthSession.ensureRevision(revision);
         if (response.statusCode == 202 &&
             response.headers['x-image-state'] == 'preparing') {
-          client.close();
+          await response.stream.drain<void>().timeout(_timeout);
           state.downloads.preparing(progressKey);
           await Future<void>.delayed(const Duration(seconds: 1));
           continue;
@@ -429,16 +481,18 @@ class _PrivateFileService extends FileService {
             ),
           );
         }
-        if (response.statusCode != 200) client.close();
+        if (response.statusCode != 200)
+          await response.stream.drain<void>().timeout(_timeout);
         state.downloads.update(progressKey, 0, response.contentLength);
         return _PrivateFileResponse(
           HttpGetResponse(response),
-          client,
+          cancel,
+          revision,
           progressKey,
           state.downloads,
         );
       } catch (_) {
-        client.close();
+        cancel();
         state.downloads.fail(progressKey);
         rethrow;
       }
@@ -451,12 +505,14 @@ class _PrivateFileService extends FileService {
 class _PrivateFileResponse implements FileServiceResponse {
   _PrivateFileResponse(
     this._response,
-    this._client,
+    this._cancel,
+    this._revision,
     this._key,
     this._downloads,
   );
   final FileServiceResponse _response;
-  final http.Client _client;
+  final void Function() _cancel;
+  final int _revision;
   final String _key;
   final ImageDownloadTracker _downloads;
   @override
@@ -466,6 +522,7 @@ class _PrivateFileResponse implements FileServiceResponse {
       await for (final chunk in _response.content.timeout(
         _PrivateFileService._timeout,
       )) {
+        AuthSession.ensureRevision(_revision);
         received += chunk.length;
         _downloads.update(_key, received, contentLength);
         yield chunk;
@@ -478,7 +535,7 @@ class _PrivateFileResponse implements FileServiceResponse {
       _downloads.fail(_key);
       rethrow;
     } finally {
-      _client.close();
+      _cancel();
     }
   }
 

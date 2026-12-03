@@ -9,6 +9,7 @@ class PrivateNetworkImage extends StatelessWidget {
     super.key,
     required this.imageUrl,
     this.usePreview = false,
+    this.thumbnail = false,
     this.width,
     this.height,
     this.fit,
@@ -16,6 +17,7 @@ class PrivateNetworkImage extends StatelessWidget {
     this.errorWidget,
   });
   final String imageUrl;
+  final bool thumbnail;
 
   /// Only diary photo widgets opt into previews. Profile images use originals.
   final bool usePreview;
@@ -38,7 +40,8 @@ class PrivateNetworkImage extends StatelessWidget {
           int? decodeWidth;
           if (targetWidth.isFinite && targetWidth > 0) {
             var pixels = targetWidth * ratio;
-            if (info != null &&
+            if (!thumbnail &&
+                info != null &&
                 info.width > 0 &&
                 info.height > 0 &&
                 targetHeight.isFinite &&
@@ -54,7 +57,7 @@ class PrivateNetworkImage extends StatelessWidget {
             cacheManager: cache,
             imageUrl: imageUrl,
             cacheKey: usePreview
-                ? cache.displayKey(imageUrl)
+                ? cache.displayKey(imageUrl, thumbnail: thumbnail)
                 : cache.originalDisplayKey(imageUrl),
             width: width,
             height: height,

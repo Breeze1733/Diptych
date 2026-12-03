@@ -132,7 +132,10 @@ class _GalleryGridItemState extends State<_GalleryGridItem> {
 
   Future<void> _checkMotion() async {
     final url = widget.url;
-    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(url);
+    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(
+      url,
+      thumbnail: true,
+    );
     if (mounted && widget.url == url && isMotion != _isMotion) {
       setState(() => _isMotion = isMotion);
     }
@@ -152,6 +155,7 @@ class _GalleryGridItemState extends State<_GalleryGridItem> {
           PrivateNetworkImage(
             imageUrl: widget.url,
             usePreview: true,
+            thumbnail: true,
             fit: BoxFit.cover,
             placeholder: (_, url) => ImageDownloadPlaceholder(
               url: url,

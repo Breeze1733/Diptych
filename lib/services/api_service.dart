@@ -10,6 +10,32 @@ import '../constants/api_config.dart';
 import '../utils/url_helper.dart';
 import 'http_request.dart';
 
+class MissingImagesException implements Exception {
+  const MissingImagesException(this.urls);
+  // Old servers only identify the error, so inspect local upload URLs on failure.
+  final Set<String>? urls;
+  @override
+  String toString() => '图片已失效，请重新选择缺少的原图';
+}
+
+void _checkMissingImages(http.Response response) {
+  if (response.statusCode != 409) return;
+  final body = jsonDecode(utf8.decode(response.bodyBytes));
+  if (body is! Map) return;
+  if (body['code'] == 'missing_images' && body['missing'] is List) {
+    throw MissingImagesException(
+      (body['missing'] as List)
+          .whereType<String>()
+          .map(UrlHelper.normalize)
+          .toSet(),
+    );
+  }
+  if (body['error'] == '图片已失效，请重新上传后再发布' ||
+      body['error'] == '图片正在删除，请重新上传后再发布') {
+    throw const MissingImagesException(null);
+  }
+}
+
 class SharedMomentConflictException implements Exception {
   final SharedMoment latest;
 
@@ -231,6 +257,7 @@ class ApiService {
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(body),
     );
+    _checkMissingImages(res);
     final bodyDecoded = _safeDecode(res);
     if (bodyDecoded['ok'] != true) {
       throw Exception(bodyDecoded['error'] ?? '创建失败');
@@ -254,6 +281,7 @@ class ApiService {
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(requestBody),
     );
+    _checkMissingImages(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception(
         'PUT /moments/$momentId 返回 ${res.statusCode}: ${res.body}',
@@ -303,6 +331,7 @@ class ApiService {
         'import_standard': importStandard,
       }),
     );
+    _checkMissingImages(res);
     return _requiredSharedMoment(res, 'POST /shared-moments');
   }
 
@@ -338,6 +367,7 @@ class ApiService {
       body: jsonEncode(body),
     );
 
+    _checkMissingImages(res);
     if (res.statusCode == 409) {
       final decoded = _safeDecode(res);
       if (decoded is Map && decoded['code'] == 'revision_conflict') {

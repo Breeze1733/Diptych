@@ -388,27 +388,23 @@ class _SharedDiaryEditorScreenState
     super.dispose();
   }
 
-  Future<void> _addPhotos(List<PhotoEntry> entries) async {
-    if (entries.isEmpty) return;
+  Future<void> _addPhotos(Stream<PhotoEntry> entries) async {
+    if (_importing || _saving) return;
     setState(() => _importing = true);
     try {
-      final imported = <PhotoEntry>[];
-      for (final entry in entries) {
-        imported.add(
-          entry.isLocal
-              ? PhotoEntry.file(
-                  entry.uploadLive
-                      ? await _draftStore.importImage(entry.file!)
-                      : await _draftStore.createStillImage(entry.file!),
-                  isMotion: entry.isMotion && entry.uploadLive,
-                  uploadLive: entry.uploadLive,
-                )
-              : entry,
-        );
-      }
-      if (!mounted) return;
-      setState(() {
-        for (final entry in imported) {
+      await for (final source in entries) {
+        if (!mounted) break;
+        final entry = source.isLocal
+            ? PhotoEntry.file(
+                source.uploadLive
+                    ? await _draftStore.importImage(source.file!)
+                    : await _draftStore.createStillImage(source.file!),
+                isMotion: source.isMotion && source.uploadLive,
+                uploadLive: source.uploadLive,
+              )
+            : source;
+        if (!mounted) break;
+        setState(() {
           final block = SharedMomentBlock.image(
             authorId: _userId,
             imageUrl: '',
@@ -418,10 +414,11 @@ class _SharedDiaryEditorScreenState
             _SharedPhotoMeta(blockId: block.id, authorId: _userId),
           );
           _blocks.add(block);
-        }
-      });
-      await _persistDraft();
-      if (mounted) _uploads.enqueue(imported);
+        });
+        await _persistDraft();
+        if (!mounted) break;
+        _uploads.enqueue([entry]);
+      }
     } catch (error) {
       if (mounted) _showSaveError(error);
     } finally {
@@ -558,20 +555,23 @@ class _SharedDiaryEditorScreenState
     _conflictPublish = publish;
     setState(() => _saving = true);
     if (publish) _uploads.setPublishing(true);
-    late final List<SharedMomentBlock> draftBlocks;
+    late List<SharedMomentBlock> draftBlocks;
     SharedMoment? accepted;
     try {
       _draftTimer?.cancel();
       await _draftStore.save(submission);
       draftBlocks = publish ? await _resolveBlocks() : _textOnlyBlocks();
       if (!mounted) return;
-      final saved = await ref
-          .read(apiServiceProvider)
-          .updateSharedMoment(
-            moment: _baseMoment,
-            blocks: draftBlocks,
-            splitForeignText: _splitForeignText,
-          );
+      final saved = await _uploads.submitBlocks(draftBlocks, (blocks) {
+        draftBlocks = blocks;
+        return ref
+            .read(apiServiceProvider)
+            .updateSharedMoment(
+              moment: _baseMoment,
+              blocks: draftBlocks,
+              splitForeignText: _splitForeignText,
+            );
+      });
       accepted = saved;
       await _acceptSaved(saved, publish: publish);
     } on SharedMomentConflictException catch (error) {
@@ -605,9 +605,12 @@ class _SharedDiaryEditorScreenState
             actorId: _userId,
           );
           try {
-            final saved = await ref
-                .read(apiServiceProvider)
-                .updateSharedMoment(moment: latest, blocks: merged);
+            final saved = await _uploads.submitBlocks(
+              merged,
+              (blocks) => ref
+                  .read(apiServiceProvider)
+                  .updateSharedMoment(moment: latest, blocks: blocks),
+            );
             accepted = saved;
             await _acceptSaved(saved, publish: true);
             return;
