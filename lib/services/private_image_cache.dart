@@ -438,6 +438,9 @@ class _PrivateFileService extends FileService {
         );
         if (headers != null) request.headers.addAll(headers);
         request.headers['Accept-Encoding'] = 'identity';
+        if (variant == 'preview' || variant == 'info') {
+          request.headers['Prefer'] = 'wait=1';
+        }
         final response = await client
             .send(request)
             .timeout(
@@ -452,7 +455,11 @@ class _PrivateFileService extends FileService {
             response.headers['x-image-state'] == 'preparing') {
           await response.stream.drain<void>().timeout(_timeout);
           state.downloads.preparing(progressKey);
-          await Future<void>.delayed(const Duration(seconds: 1));
+          // Updated servers have already spent the polling interval waiting.
+          if (response.headers['preference-applied'] != 'wait=1' ||
+              response.headers['retry-after'] != '0') {
+            await Future<void>.delayed(const Duration(seconds: 1));
+          }
           continue;
         }
         if (variant == 'preview' &&

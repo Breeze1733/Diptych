@@ -13,7 +13,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)]()
 [![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?style=flat-square&logo=dart&logoColor=white)]()
 [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)]()
-[![Version](https://img.shields.io/badge/Version-1.3.4-4B8BBE?style=flat-square)]()
+[![Version](https://img.shields.io/badge/Version-1.3.5-4B8BBE?style=flat-square)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)]()
 [![Repo Size](https://img.shields.io/github/repo-size/Breeze1733/Diptych?style=flat-square&label=repo%20size)]()
 [![Last Commit](https://img.shields.io/github/last-commit/Breeze1733/Diptych?style=flat-square&label=last%20commit)]()
@@ -222,9 +222,9 @@ lib/
 
 ### 环境要求
 
-- Flutter 稳定版 ≥ 3.47.0，随附 Dart SDK ≥ 3.13.0 且 < 4.0.0（当前验证环境：Flutter 3.50.1 / Dart 3.14.0；运行 `flutter --version` 确认）
-- Android SDK Platform 37.0 与 Build-Tools `37.0.0`；应用及 Android 插件统一使用 `compileSdk = 37`，应用 `targetSdk` 保持 36，最低 Android 版本仍由 Flutter 的 `minSdkVersion` 决定
-- Android NDK `28.2.13676358`（构建配置指定）
+- Flutter 稳定版 ≥ 3.47.0，随附 Dart SDK ≥ 3.13.0 且 < 4.0.0（当前构建环境为 Flutter 3.50.2 / Dart 3.14.2，可运行 `flutter --version` 确认）
+- Android SDK Platform 37.2 与 Build-Tools `37.0.0`。应用及 Android 插件编译时使用 API 37.2，应用 `targetSdk` 为 36，最低 Android 版本由 Flutter 的 `minSdkVersion` 决定
+- Android NDK `30.0.16248370`（构建配置指定）
 - JDK 25；应用 Java / Kotlin 编译目标为 25，项目 Gradle Wrapper 使用 Gradle 9.9.3（`bin` 发行包），Android Gradle Plugin 为 9.5.3，Kotlin Gradle Plugin 为 2.5.0。`image_cropper` 与 `open_filex` 的 Java 8 默认目标在根 Gradle 配置中统一为 25
 - 当前 Flutter Android 插件仍使用旧 DSL 与 Variant API，`android/gradle.properties` 保留 `android.newDsl=false` 和 `android.builtInKotlin=false` 兼容配置
 - `JAVA_HOME` 和 `PATH` 应指向 JDK 25，运行 `flutter doctor -v` 确认 Flutter 实际使用的 Java。项目使用 `jvmToolchain(25)` 明确应用的编译工具链；升级电脑 JDK 不会自动修改第三方插件的编译目标
@@ -284,7 +284,7 @@ flutter build apk --release
 
 产物路径：`build/app/outputs/flutter-apk/app-release.apk`
 
-上述工具链已在 Flutter 3.50.1 / Dart 3.14.0 / JDK 25 环境中通过 Release APK 构建验证。
+上述工具链已在 Flutter 3.50.2 / Dart 3.14.2 / JDK 25.0.5.1 环境中通过 Release APK 构建验证。
 
 ## 隐私与数据
 

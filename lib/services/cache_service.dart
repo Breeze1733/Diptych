@@ -39,13 +39,15 @@ class CacheService {
 
   // ─── 日记缓存 ───
 
-  static Future<void> saveDayMoments(
+  static Future<bool> saveDayMoments(
     String dateStr,
-    List<Map<String, dynamic>> raw,
-  ) async {
-    _dayVersions[dateStr] = dayVersion(dateStr) + 1;
+    List<Map<String, dynamic>> raw, {
+    bool Function()? canWrite,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('$_prefixDay$dateStr', jsonEncode(raw));
+    if (canWrite?.call() == false) return false;
+    _dayVersions[dateStr] = dayVersion(dateStr) + 1;
+    return prefs.setString('$_prefixDay$dateStr', jsonEncode(raw));
   }
 
   /// 先使旧的后台请求失效，再按日记自己的日期更新缓存，保留另一人的日记。
@@ -83,17 +85,30 @@ class CacheService {
   // ─── 共写日记缓存 ───
 
   /// 写入 null 也代表一次有效的网络结果，避免空日期每次进入都阻塞等网。
-  static Future<void> saveSharedMoment(
+  static Future<({bool saved, bool markedDateChanged})> saveSharedMoment(
     String dateStr,
-    SharedMoment? moment,
-  ) async {
-    _sharedDayVersions[dateStr] = sharedMomentVersion(dateStr) + 1;
+    SharedMoment? moment, {
+    bool Function()? canWrite,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    if (canWrite?.call() == false) {
+      return (saved: false, markedDateChanged: false);
+    }
+    _sharedDayVersions[dateStr] = sharedMomentVersion(dateStr) + 1;
+    final saveMoment = prefs.setString(
       '$_prefixSharedDay$dateStr',
       jsonEncode(moment?.toJson()),
     );
+    final syncDate = _updateSharedMomentDate(prefs, dateStr, moment != null);
+    final results = await Future.wait([saveMoment, syncDate]);
+    return (saved: results[0], markedDateChanged: results[1]);
+  }
 
+  static Future<bool> _updateSharedMomentDate(
+    SharedPreferences prefs,
+    String dateStr,
+    bool hasMoment,
+  ) async {
     // 只有全量 dates 缓存已经存在时才做单日增量修正；否则不能用一个
     // 日期冒充全量结果，markedDatesProvider 会负责首次联网同步。
     final rawDates = prefs.getString(_sharedMarkedKey);
@@ -102,17 +117,26 @@ class CacheService {
         final dates = (jsonDecode(rawDates) as List)
             .map((value) => value.toString())
             .toSet();
-        final changed = moment == null
-            ? dates.remove(dateStr)
-            : dates.add(dateStr);
+        final changed = hasMoment ? dates.add(dateStr) : dates.remove(dateStr);
         if (changed) {
           final sorted = dates.toList()..sort();
-          await prefs.setString(_sharedMarkedKey, jsonEncode(sorted));
+          return await prefs.setString(_sharedMarkedKey, jsonEncode(sorted));
         }
       } catch (_) {
         // 损坏的 dates 缓存留给全量同步覆盖，不写入不完整列表。
       }
     }
+    return false;
+  }
+
+  static Future<bool> updateSharedMomentDate(
+    String dateStr,
+    bool hasMoment, {
+    required bool Function() canWrite,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!canWrite()) return false;
+    return _updateSharedMomentDate(prefs, dateStr, hasMoment);
   }
 
   /// [SharedMomentCacheEntry.uncached] 与 cached(null) 含义不同。
@@ -145,13 +169,31 @@ class CacheService {
     await prefs.setString('${_prefixMarked}B', jsonEncode(datesB));
   }
 
-  static Future<void> saveMarkedDates(String userId, List<String> dates) async {
+  /// Read and change the in-memory preferences in one synchronous turn, so
+  /// concurrent increments for distinct dates preserve both dates.
+  static Future<bool> addMarkedDate(
+    String userId,
+    String dateStr, {
+    required bool Function() canWrite,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('$_prefixMarked$userId', jsonEncode(dates));
+    if (!canWrite()) return false;
+    final dates = _readMarkedDates(prefs, userId) ?? [];
+    if (dates.contains(dateStr)) return false;
+    dates.add(dateStr);
+    dates.sort();
+    return prefs.setString('$_prefixMarked$userId', jsonEncode(dates));
   }
 
   static Future<List<String>?> loadMarkedDates(String userId) async {
     final prefs = await SharedPreferences.getInstance();
+    return _readMarkedDates(prefs, userId);
+  }
+
+  static List<String>? _readMarkedDates(
+    SharedPreferences prefs,
+    String userId,
+  ) {
     final raw = prefs.getString('$_prefixMarked$userId');
     if (raw == null) return null;
     try {

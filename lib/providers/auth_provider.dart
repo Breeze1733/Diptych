@@ -131,11 +131,7 @@ final loadUsersProvider = FutureProvider<void>((ref) async {
 
   final apiService = ref.read(apiServiceProvider);
   Future<void> refresh() async {
-    await apiService.ensurePresetUsers();
-    if (!isCurrentSession()) return;
-    final currentUser = await apiService.getUser(role);
-    if (!isCurrentSession()) return;
-    final partner = await apiService.getUser(currentUser.partnerUid);
+    final (:currentUser, :partner) = await apiService.loadUserProfiles(role);
     if (!isCurrentSession()) return;
 
     await CacheService.saveUser(currentUser);
@@ -163,4 +159,4 @@ final loadUsersProvider = FutureProvider<void>((ref) async {
 
   // 2. 无缓存 → 必须等网络（仅首次安装/清缓存后）
   await refresh();
-});
+}, retry: (_, _) => null);

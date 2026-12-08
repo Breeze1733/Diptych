@@ -9,48 +9,97 @@ import 'auth_session.dart';
 class HttpRequests {
   HttpRequests() : _sessionRevision = AuthSession.revision;
 
+  static final _sessionClient = _SessionClient();
   final int _sessionRevision;
 
-  Future<T> _request<T>(
-    Future<T> Function(http.Client) request, {
+  Future<http.Response> _request(
+    String method,
+    Uri url, {
+    Map<String, String>? headers,
+    Object? body,
     Duration timeout = const Duration(seconds: 25),
-  }) => runHttpRequest(
-    request,
-    timeout: timeout,
-    sessionRevision: _sessionRevision,
-  );
+  }) async {
+    AuthSession.ensureRevision(_sessionRevision);
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      url,
+      abortTrigger: abort.future,
+    );
+    if (headers != null) request.headers.addAll(headers);
+    if (body != null) {
+      if (body is String) {
+        request.body = body;
+      } else if (body is List) {
+        request.bodyBytes = body.cast<int>();
+      } else if (body is Map) {
+        request.bodyFields = body.cast<String, String>();
+      } else {
+        throw ArgumentError('Invalid request body "$body".');
+      }
+    }
+
+    try {
+      final response = await _sessionClient.client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(
+            timeout,
+            onTimeout: () {
+              abort.complete();
+              throw TimeoutException('网络请求超时', timeout);
+            },
+          );
+      AuthSession.ensureRevision(_sessionRevision);
+      return response;
+    } catch (_) {
+      AuthSession.ensureRevision(_sessionRevision);
+      rethrow;
+    }
+  }
 
   Future<http.Response> get(
     Uri url, {
     Map<String, String>? headers,
     Duration timeout = const Duration(seconds: 25),
-  }) =>
-      _request((client) => client.get(url, headers: headers), timeout: timeout);
+  }) => _request('GET', url, headers: headers, timeout: timeout);
 
   Future<http.Response> head(Uri url, {Map<String, String>? headers}) =>
-      _request((client) => client.head(url, headers: headers));
+      _request('HEAD', url, headers: headers);
 
   Future<http.Response> post(
     Uri url, {
     Map<String, String>? headers,
     Object? body,
     Duration timeout = const Duration(seconds: 25),
-  }) => _request(
-    (client) => client.post(url, headers: headers, body: body),
-    timeout: timeout,
-  );
+  }) => _request('POST', url, headers: headers, body: body, timeout: timeout);
 
   Future<http.Response> put(
     Uri url, {
     Map<String, String>? headers,
     Object? body,
-  }) => _request((client) => client.put(url, headers: headers, body: body));
+  }) => _request('PUT', url, headers: headers, body: body);
 
   Future<http.Response> delete(
     Uri url, {
     Map<String, String>? headers,
     Object? body,
-  }) => _request((client) => client.delete(url, headers: headers, body: body));
+  }) => _request('DELETE', url, headers: headers, body: body);
+}
+
+/// 共享客户端随登录会话释放。单次请求的取消由 AbortableRequest 处理。
+class _SessionClient {
+  _SessionClient() {
+    AuthSession.changes.listen((_) {
+      final client = _client;
+      _client = null;
+      client?.close();
+    });
+  }
+
+  http.Client? _client;
+
+  http.Client get client => _client ??= ApiHttpClient.create();
 }
 
 /// 每次请求持有独立连接，截止时间覆盖请求发送和完整响应正文。

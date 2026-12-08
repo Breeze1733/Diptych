@@ -14,9 +14,13 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.splitmoments.split_moments"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     buildToolsVersion = "37.0.0"
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "30.0.16248370"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_25

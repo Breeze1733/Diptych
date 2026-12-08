@@ -118,16 +118,40 @@ class ApiService {
     }
   }
 
-  /// 确保预设用户存在
-  Future<void> ensurePresetUsers() async {
-    final res = await _http.post(Uri.parse('$_baseUrl/users/ensure'));
+  /// 确保预设用户存在，并读取当前用户和对方的资料。
+  Future<({AppUser currentUser, AppUser partner})> loadUserProfiles(
+    String uid,
+  ) async {
+    final res = await _http.post(
+      Uri.parse('$_baseUrl/users/ensure?include_profiles=1'),
+    );
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('初始化用户失败（${res.statusCode}）');
     }
     final body = _safeDecode(res);
-    if (body['ok'] != true) {
-      throw Exception(body['error'] ?? '初始化用户失败');
+    if (body is! Map || body['ok'] != true || body['data'] is! Map) {
+      throw Exception('初始化用户失败（响应异常）');
     }
+    final data = body['data'] as Map;
+    final currentData = data['current_user'];
+    final partnerData = data['partner'];
+    final AppUser currentUser;
+    final AppUser partner;
+    if (currentData is Map<String, dynamic> &&
+        partnerData is Map<String, dynamic>) {
+      currentUser = AppUser.fromJson(currentData);
+      partner = AppUser.fromJson(partnerData);
+    } else if (data.length == 1 && data['created'] is bool) {
+      // 旧后端已完成初始化，其响应只有 created。沿用原有用户读取接口。
+      currentUser = await getUser(uid);
+      partner = await getUser(currentUser.partnerUid);
+    } else {
+      throw Exception('初始化用户失败（资料响应异常）');
+    }
+    if (currentUser.uid != uid || partner.uid != currentUser.partnerUid) {
+      throw StateError('用户资料与当前会话不匹配');
+    }
+    return (currentUser: currentUser, partner: partner);
   }
 
   // ─── 动态相关 ───

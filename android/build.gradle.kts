@@ -49,7 +49,11 @@ subprojects {
     plugins.withId("com.android.library") {
         extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension> {
             finalizeDsl { library ->
-                library.compileSdk = 37
+                library.compileSdk {
+                    version = release(37) {
+                        minorApiLevel = 2
+                    }
+                }
                 library.buildToolsVersion = "37.0.0"
             }
         }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/moment.dart';
 import '../models/calendar_marked_dates.dart';
 import '../models/shared_moment.dart';
+import '../services/auth_session.dart';
 import '../services/cache_service.dart';
 import '../services/private_image_cache.dart';
 import '../utils/date_helper.dart';
@@ -48,7 +49,7 @@ void preloadSharedMomentImages(SharedMoment moment) {
   _preloadImageUrls({
     for (final block in moment.blocks)
       if (block.type == SharedMomentBlockType.image)
-        (url: block.imageUrl, thumbnail: false),
+        (url: block.imageUrl, thumbnail: true),
   });
 }
 
@@ -166,79 +167,96 @@ Map<String, Moment?> _splitMoments(
   return {'myMoment': myMoment, 'partnerMoment': partnerMoment};
 }
 
+/// Let the provider deliver data before encoding or persisting it.
+void _cacheInBackground(Future<void> Function() save) {
+  unawaited(Future<void>(save).catchError((_) {}));
+}
+
 /// 选定日期的双方动态（缓存优先，立即返回；invalidate 后重读缓存）
-final FutureProvider<Map<String, Moment?>> dayMomentsProvider =
-    FutureProvider<Map<String, Moment?>>((ref) async {
-      final selectedDate = ref.watch(selectedDateProvider);
-      final dateStr = DateHelper.toDateStr(selectedDate);
-      final currentUid = ref.watch(currentUserProvider.select((user) => user?.uid));
-      final partnerUid = ref.watch(partnerUserProvider.select((user) => user?.uid));
+final dayMomentsProvider = FutureProvider<Map<String, Moment?>>(
+  _loadDayMoments,
+  retry: (_, _) => null,
+);
 
-      if (currentUid == null || partnerUid == null) {
-        return {'myMoment': null, 'partnerMoment': null};
-      }
+Future<Map<String, Moment?>> _loadDayMoments(Ref ref) async {
+  final selectedDate = ref.watch(selectedDateProvider);
+  final dateStr = DateHelper.toDateStr(selectedDate);
+  final currentUid = ref.watch(currentUserProvider.select((user) => user?.uid));
+  final partnerUid = ref.watch(partnerUserProvider.select((user) => user?.uid));
 
-      // 加载缓存（null = 从未请求过该日期，[] = 请求过但无数据）
-      final cacheVersion = CacheService.dayVersion(dateStr);
-      final cached = await CacheService.loadDayMoments(dateStr);
-      if (!ref.mounted) return {'myMoment': null, 'partnerMoment': null};
+  const empty = {'myMoment': null, 'partnerMoment': null};
+  if (currentUid == null || partnerUid == null) return empty;
 
-      if (cached != null) {
-        // 缓存命中（包括空数据）→ 秒返，后台静默刷新
-        // 后台拉取最新（不阻塞，有变化才刷新 UI）
-        final apiService = ref.read(apiServiceProvider);
-        final oldJson = jsonEncode(cached);
-        final selfRef = ref;
-        apiService
-            .getDayMoments(dateStr, [currentUid, partnerUid])
-            .then((moments) async {
-              if (!selfRef.mounted ||
-                  CacheService.dayVersion(dateStr) != cacheVersion) {
-                return;
-              }
-              final newRaw = moments.map((m) => m.toJson()).toList();
-              if (jsonEncode(newRaw) != oldJson) {
-                await CacheService.saveDayMoments(dateStr, newRaw);
-                if (!selfRef.mounted) return;
-                preloadDayImages(moments);
-                await syncMarkedDatesFromMoments(selfRef, dateStr, moments);
-                selfRef.invalidateSelf();
-              } else {
-                await syncMarkedDatesFromMoments(selfRef, dateStr, moments);
-              }
-            })
-            .catchError((_) {});
+  // 加载缓存（null = 从未请求过该日期，[] = 请求过但无数据）
+  final sessionRevision = AuthSession.revision;
+  bool isCurrent() => ref.mounted && AuthSession.revision == sessionRevision;
+  final cacheVersion = CacheService.dayVersion(dateStr);
+  bool canWrite() =>
+      isCurrent() && CacheService.dayVersion(dateStr) == cacheVersion;
+  Future<void> persist(List<Moment> moments, {bool refresh = false}) async {
+    if (!canWrite()) return;
+    preloadDayImages(moments);
+    final saved = await CacheService.saveDayMoments(
+      dateStr,
+      moments.map((moment) => moment.toJson()).toList(),
+      canWrite: canWrite,
+    );
+    if (!saved) return;
+    bool canSync() =>
+        isCurrent() && CacheService.dayVersion(dateStr) == cacheVersion + 1;
+    await _syncMarkedDatesFromMoments(ref, dateStr, moments, canSync);
+    if (refresh && canSync()) ref.invalidateSelf();
+  }
 
-        if (cached.isEmpty) return {'myMoment': null, 'partnerMoment': null};
-        final moments = cached.map((e) => Moment.fromJson(e)).toList();
-        preloadDayImages(moments);
-        syncMarkedDatesFromMoments(ref, dateStr, moments);
-        return _splitMoments(moments, currentUid, partnerUid);
-      }
+  final cached = await CacheService.loadDayMoments(dateStr);
+  if (!isCurrent()) return empty;
 
-      // 从未请求过 → 等网络（仅首次）
-      final apiService = ref.read(apiServiceProvider);
-      final moments = await apiService.getDayMoments(dateStr, [
-        currentUid,
-        partnerUid,
-      ]);
-      if (!ref.mounted || CacheService.dayVersion(dateStr) != cacheVersion) {
-        final latest = await CacheService.loadDayMoments(dateStr) ?? [];
-        return _splitMoments(
-          latest.map(Moment.fromJson).toList(),
-          currentUid,
-          partnerUid,
-        );
-      }
-      // 即使空也保存，下次秒开
-      await CacheService.saveDayMoments(
-        dateStr,
-        moments.map((m) => m.toJson()).toList(),
-      );
-      preloadDayImages(moments);
-      await syncMarkedDatesFromMoments(ref, dateStr, moments);
-      return _splitMoments(moments, currentUid, partnerUid);
-    });
+  if (cached != null) {
+    // 缓存命中（包括空数据）→ 秒返，后台静默刷新
+    // 后台拉取最新（不阻塞，有变化才刷新 UI）
+    final apiService = ref.read(apiServiceProvider);
+    final oldJson = jsonEncode(cached);
+    apiService
+        .getDayMoments(dateStr, [currentUid, partnerUid])
+        .then((moments) async {
+          if (!canWrite()) return;
+          if (jsonEncode(moments.map((m) => m.toJson()).toList()) != oldJson) {
+            await persist(moments, refresh: true);
+          } else {
+            await _syncMarkedDatesFromMoments(ref, dateStr, moments, canWrite);
+          }
+        })
+        .catchError((_) {});
+
+    if (cached.isEmpty) return empty;
+    final moments = cached.map((e) => Moment.fromJson(e)).toList();
+    preloadDayImages(moments);
+    _cacheInBackground(
+      () => _syncMarkedDatesFromMoments(ref, dateStr, moments, canWrite),
+    );
+    return _splitMoments(moments, currentUid, partnerUid);
+  }
+
+  // 从未请求过 → 等网络（仅首次）
+  final apiService = ref.read(apiServiceProvider);
+  final moments = await apiService.getDayMoments(dateStr, [
+    currentUid,
+    partnerUid,
+  ]);
+  if (!isCurrent()) return empty;
+  if (!canWrite()) {
+    final latest = await CacheService.loadDayMoments(dateStr) ?? [];
+    if (!isCurrent()) return empty;
+    return _splitMoments(
+      latest.map(Moment.fromJson).toList(),
+      currentUid,
+      partnerUid,
+    );
+  }
+  // 空列表也是有效的缓存，避免再次打开时阻塞等待网络。
+  _cacheInBackground(() => persist(moments));
+  return _splitMoments(moments, currentUid, partnerUid);
+}
 
 /// 指定日期的共写日记。
 ///
@@ -246,12 +264,32 @@ final FutureProvider<Map<String, Moment?>> dayMomentsProvider =
 /// 永久复用旧 revision。已缓存的共记或非共记状态都先显示，再后台核对；
 /// 普通日记发布前会再次核对服务器状态，防止依赖过期的非共记缓存。
 final sharedMomentProvider = FutureProvider.autoDispose
-    .family<SharedMoment?, String>(_loadSharedMoment);
+    .family<SharedMoment?, String>(_loadSharedMoment, retry: (_, _) => null);
 
 Future<SharedMoment?> _loadSharedMoment(Ref ref, String dateStr) async {
+  final sessionRevision = AuthSession.revision;
+  bool isCurrent() => ref.mounted && AuthSession.revision == sessionRevision;
   final cacheVersion = CacheService.sharedMomentVersion(dateStr);
+  bool canWrite() =>
+      isCurrent() && CacheService.sharedMomentVersion(dateStr) == cacheVersion;
+  Future<void> persist(SharedMoment? latest, {bool refresh = false}) async {
+    if (!canWrite()) return;
+    if (latest != null) preloadSharedMomentImages(latest);
+    final result = await CacheService.saveSharedMoment(
+      dateStr,
+      latest,
+      canWrite: canWrite,
+    );
+    if (!isCurrent() ||
+        CacheService.sharedMomentVersion(dateStr) != cacheVersion + 1) {
+      return;
+    }
+    if (result.markedDateChanged) ref.invalidate(markedDatesProvider);
+    if (result.saved && refresh) ref.invalidateSelf();
+  }
+
   final cached = await CacheService.loadSharedMoment(dateStr);
-  if (!ref.mounted) return null;
+  if (!isCurrent()) return null;
 
   final cachedMoment = cached.moment;
   if (cached.isCached) {
@@ -263,19 +301,19 @@ Future<SharedMoment?> _loadSharedMoment(Ref ref, String dateStr) async {
       (() async {
         try {
           final latest = await apiService.getSharedMoment(dateStr);
-          if (!ref.mounted ||
-              CacheService.sharedMomentVersion(dateStr) != cacheVersion) {
-            return;
-          }
-          final changed = jsonEncode(latest?.toJson()) != oldJson;
-          if (changed) {
-            await CacheService.saveSharedMoment(dateStr, latest);
-          }
-          if (!ref.mounted) return;
-          if (latest != null) preloadSharedMomentImages(latest);
-          await syncMarkedDateFromSharedMoment(ref, dateStr, latest);
-          if (changed && ref.mounted) {
-            ref.invalidateSelf();
+          if (!canWrite()) return;
+          if (jsonEncode(latest?.toJson()) != oldJson) {
+            await persist(latest, refresh: true);
+          } else {
+            if (latest != null) preloadSharedMomentImages(latest);
+            final markedDateChanged = await CacheService.updateSharedMomentDate(
+              dateStr,
+              latest != null,
+              canWrite: canWrite,
+            );
+            if (markedDateChanged && canWrite()) {
+              ref.invalidate(markedDatesProvider);
+            }
           }
         } catch (_) {
           // 缓存已经可用，后台刷新失败不打断离线阅读。
@@ -287,13 +325,12 @@ Future<SharedMoment?> _loadSharedMoment(Ref ref, String dateStr) async {
   }
 
   final latest = await ref.read(apiServiceProvider).getSharedMoment(dateStr);
-  if (!ref.mounted ||
-      CacheService.sharedMomentVersion(dateStr) != cacheVersion) {
-    return (await CacheService.loadSharedMoment(dateStr)).moment;
+  if (!isCurrent()) return null;
+  if (!canWrite()) {
+    final updated = await CacheService.loadSharedMoment(dateStr);
+    return isCurrent() ? updated.moment : null;
   }
-  await CacheService.saveSharedMoment(dateStr, latest);
-  if (latest != null) preloadSharedMomentImages(latest);
-  await syncMarkedDateFromSharedMoment(ref, dateStr, latest);
+  _cacheInBackground(() => persist(latest));
   return latest;
 }
 
@@ -344,57 +381,21 @@ CalendarMarkedDates _mergeSharedCalendarDates(
 }
 
 /// 从某天日记列表中纯本地同步日历标记（0 网络开销，保证日记与日历强一致）
-Future<void> syncMarkedDatesFromMoments(
+Future<void> _syncMarkedDatesFromMoments(
   Ref ref,
   String dateStr,
   List<Moment> moments,
+  bool Function() canWrite,
 ) async {
-  final hasA = moments.any((m) => m.authorId == 'A');
-  final hasB = moments.any((m) => m.authorId == 'B');
-
-  bool changed = false;
-  if (hasA) {
-    final cachedA = await CacheService.loadMarkedDates('A') ?? [];
-    if (!cachedA.contains(dateStr)) {
-      cachedA.add(dateStr);
-      cachedA.sort();
-      await CacheService.saveMarkedDates('A', cachedA);
-      changed = true;
-    }
-  }
-  if (hasB) {
-    final cachedB = await CacheService.loadMarkedDates('B') ?? [];
-    if (!cachedB.contains(dateStr)) {
-      cachedB.add(dateStr);
-      cachedB.sort();
-      await CacheService.saveMarkedDates('B', cachedB);
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    if (!ref.mounted) return;
+  final authors = {for (final moment in moments) moment.authorId};
+  final results = await Future.wait([
+    for (final uid in const ['A', 'B'])
+      if (authors.contains(uid))
+        CacheService.addMarkedDate(uid, dateStr, canWrite: canWrite),
+  ]);
+  if (results.contains(true) && canWrite()) {
     ref.invalidate(markedDatesProvider);
   }
-}
-
-/// 用单日共写结果修正已经存在的全量共写日期缓存。
-///
-/// 缓存尚未建立时不能用单日结果冒充全量数据；此时 markedDatesProvider
-/// 会调用独立的 dates 接口完成首次同步。
-Future<void> syncMarkedDateFromSharedMoment(
-  Ref ref,
-  String dateStr,
-  SharedMoment? moment,
-) async {
-  final cached = await CacheService.loadSharedMomentDates();
-  if (cached == null) return;
-  final dates = cached.toSet();
-  final changed = moment == null ? dates.remove(dateStr) : dates.add(dateStr);
-  if (!changed) return;
-  final sorted = dates.toList()..sort();
-  await CacheService.saveSharedMomentDates(sorted);
-  if (ref.mounted) ref.invalidate(markedDatesProvider);
 }
 
 /// 联网强制拉取所有日期的日记情况并全量覆盖本地缓存（全局刷新或弹窗手动刷新专用）
@@ -432,15 +433,13 @@ Future<void> syncCalendarMarkedDatesFromNetwork(
 Future<void> updateMarkedDateCache(WidgetRef ref) async {
   final currentUser = ref.read(currentUserProvider);
   if (currentUser == null) return;
+  final sessionRevision = AuthSession.revision;
+  bool isCurrent() =>
+      ref.context.mounted && AuthSession.revision == sessionRevision;
 
   final dateStr = DateHelper.toDateStr(ref.read(selectedDateProvider));
   final targetUid = currentUser.uid.isNotEmpty ? currentUser.uid : 'A';
-  final cached = await CacheService.loadMarkedDates(targetUid) ?? [];
-  if (!cached.contains(dateStr)) {
-    cached.add(dateStr);
-    cached.sort();
-    await CacheService.saveMarkedDates(targetUid, cached);
-  }
-  if (!ref.context.mounted) return;
+  await CacheService.addMarkedDate(targetUid, dateStr, canWrite: isCurrent);
+  if (!isCurrent()) return;
   ref.invalidate(markedDatesProvider);
 }
