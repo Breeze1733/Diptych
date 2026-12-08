@@ -43,8 +43,7 @@ subprojects {
     }
 }
 
-// Finalize after each plugin's own DSL so older plugin compileSdk declarations
-// can use the project's installed SDK without editing the shared package cache.
+// Finalize after each plugin's DSL so all modules use the project's Android toolchain.
 subprojects {
     plugins.withId("com.android.library") {
         extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension> {
@@ -55,6 +54,7 @@ subprojects {
                     }
                 }
                 library.buildToolsVersion = "37.0.0"
+                library.ndkVersion = providers.gradleProperty("diptych.ndkVersion").get()
             }
         }
     }

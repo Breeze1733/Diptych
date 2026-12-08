@@ -20,7 +20,7 @@ android {
         }
     }
     buildToolsVersion = "37.0.0"
-    ndkVersion = "30.0.16248370"
+    ndkVersion = providers.gradleProperty("diptych.ndkVersion").get()
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_25
