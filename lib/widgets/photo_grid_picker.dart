@@ -392,6 +392,7 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
   }) {
     final entry = entries[index];
     final progress = progressProvider?.call(entry);
+    final isMerging = progress == 1.0;
     final borderColor = borderColorProvider?.call(index);
     final image = entry.isLocal
         ? LayoutBuilder(
@@ -410,7 +411,6 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
         : PrivateNetworkImage(
             imageUrl: entry.url!,
             usePreview: true,
-            thumbnail: true,
             fit: BoxFit.cover,
             placeholder: (_, url) => ImageDownloadPlaceholder(url: url),
             errorWidget: (_, _, _) => const Icon(
@@ -445,7 +445,7 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
                       width: 36,
                       height: 36,
                       child: CircularProgressIndicator(
-                        value: progress,
+                        value: isMerging || progress == 0 ? null : progress,
                         strokeWidth: 3.0,
                         backgroundColor: Colors.white24,
                         valueColor: const AlwaysStoppedAnimation<Color>(
@@ -455,7 +455,9 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
                     ),
                     if (progress != null)
                       Text(
-                        '${(progress * 100).clamp(0, 100).toInt()}%',
+                        isMerging
+                            ? '合并中'
+                            : '${(progress * 100).clamp(0, 99).toInt()}%',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 10,

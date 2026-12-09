@@ -21,35 +21,6 @@ class UploadCancelledException implements Exception {
   String toString() => message;
 }
 
-/// 支持发送进度字节回调的 MultipartRequest
-class _ChunkMultipartRequestWithProgress extends http.MultipartRequest {
-  final void Function(int bytesSent)? onBytesSent;
-
-  _ChunkMultipartRequestWithProgress(
-    super.method,
-    super.url, {
-    this.onBytesSent,
-  });
-
-  @override
-  http.ByteStream finalize() {
-    final byteStream = super.finalize();
-    int bytes = 0;
-
-    return http.ByteStream(
-      byteStream.transform(
-        StreamTransformer.fromHandlers(
-          handleData: (data, sink) {
-            bytes += data.length;
-            onBytesSent?.call(bytes);
-            sink.add(data);
-          },
-        ),
-      ),
-    );
-  }
-}
-
 /// 图片上传服务（分片拆包 + 显式合并引擎）
 class StorageService {
   static const String _baseUrl = ApiConfig.apiBaseUrl;
@@ -110,6 +81,7 @@ class StorageService {
   }
 
   /// 同一张照片的分片和合并共用连接，每个上传任务固定分片大小。
+  /// [onProgress] 表示服务器确认的文件字节比例，合并成功后才返回 URL。
   Future<String> uploadImage(
     File file,
     String folder, {
@@ -179,6 +151,9 @@ class StorageService {
 
         await raf.setPosition(start);
         final chunkBytes = await raf.read(currentChunkSize);
+        if (chunkBytes.length != currentChunkSize) {
+          throw const FileSystemException('上传期间源文件大小发生变化');
+        }
 
         int attempts = 0;
         const maxChunkAttempts = 3;
@@ -193,17 +168,7 @@ class StorageService {
           attempts++;
           try {
             final uri = Uri.parse('$_baseUrl/upload/chunk');
-            final request = _ChunkMultipartRequestWithProgress(
-              'POST',
-              uri,
-              onBytesSent: (bytesSent) {
-                // 计算当前整体进度 (0% ~ 95%)
-                final bytesInChunk = bytesSent.clamp(0, currentChunkSize);
-                final overallBytes = start + bytesInChunk;
-                final ratio = (overallBytes / totalBytes).clamp(0.0, 1.0);
-                onProgress?.call(ratio * 0.95);
-              },
-            );
+            final request = http.MultipartRequest('POST', uri);
 
             // 先添加参数字段（确保在 multipart 流中排在文件前面）
             request.fields['upload_id'] = uploadId;
@@ -259,6 +224,7 @@ class StorageService {
             await Future.delayed(const Duration(milliseconds: 500));
           }
         }
+        onProgress?.call(end / totalBytes);
       }
 
       // ─── 第二阶段：通知合并 ───
@@ -266,8 +232,6 @@ class StorageService {
         await abortUpload(uploadId);
         throw const UploadCancelledException();
       }
-
-      onProgress?.call(0.95);
 
       int mergeAttempts = 0;
       const maxMergeAttempts = 3;
@@ -308,7 +272,6 @@ class StorageService {
             throw Exception('合并成功但未返回图片 URL');
           }
 
-          onProgress?.call(1.0);
           return UrlHelper.normalize(url);
         } catch (e) {
           _ensureSession();

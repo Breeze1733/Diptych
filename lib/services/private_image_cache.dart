@@ -83,14 +83,10 @@ class PrivateImageCache extends CacheManager {
   ImageMediaInfo? mediaInfo(String url) => _state.infos[url];
   bool isOriginalKnown(String url) => _state.originals.contains(url);
   String originalDisplayKey(String url) => 'original:$url';
-  String thumbKey(String url) => 'thumb-v1-384:$url';
-  String _legacyThumbKey(String url) => 'thumb-v1-640:$url';
-  String displayKey(String url, {bool thumbnail = false}) =>
-      isOriginalKnown(url)
-      ? originalDisplayKey(url)
-      : !thumbnail
-      ? _previewKey(url)
-      : thumbKey(url);
+
+  // A diary image may use a cached original without opting into its download.
+  String displayKey(String url) =>
+      isOriginalKnown(url) ? 'cached-original:$url' : _previewKey(url);
   String progressKey(String url, {bool original = false}) =>
       original && supportsPreviews(url) ? 'original:$url' : url;
 
@@ -157,25 +153,11 @@ class PrivateImageCache extends CacheManager {
       return;
     }
     final preview = supportsPreviews(url);
-    final thumbnail = preview && key == thumbKey(url);
-    if (thumbnail) {
-      for (final cachedKey in [_previewKey(url), _legacyThumbKey(url)]) {
-        final cached = await super.getFileFromCache(cachedKey);
-        if (cached != null && cached.validTill.isAfter(DateTime.now())) {
-          yield cached;
-          return;
-        }
-      }
-    }
     downloads.queue(url);
     try {
       await for (final result in super.getFileStream(
-        preview
-            ? ImageRequestUrls.variant(url, 'preview', thumbnail: thumbnail)
-            : url,
-        key: preview
-            ? (thumbnail ? thumbKey(url) : _previewKey(url))
-            : key ?? url,
+        preview ? ImageRequestUrls.variant(url, 'preview') : url,
+        key: preview ? _previewKey(url) : key ?? url,
         headers: headers,
         withProgress: withProgress,
       )) {
@@ -267,12 +249,11 @@ class PrivateImageCache extends CacheManager {
   Future<ImageMediaInfo?> getInfo(
     String url, {
     bool withPreview = false,
-    bool thumbnail = false,
   }) async {
     if (_state.infos.containsKey(url)) return _state.infos[url];
     if (!supportsPreviews(url)) return null;
     if (_infoJobs.containsKey(url)) return _infoJobs[url]!;
-    final job = _loadInfo(url, withPreview: withPreview, thumbnail: thumbnail);
+    final job = _loadInfo(url, withPreview: withPreview);
     _infoJobs[url] = job;
     try {
       return await job;
@@ -284,7 +265,6 @@ class PrivateImageCache extends CacheManager {
   Future<ImageMediaInfo?> _loadInfo(
     String url, {
     required bool withPreview,
-    bool thumbnail = false,
   }) async {
     final revision = AuthSession.revision;
     try {
@@ -304,7 +284,7 @@ class PrivateImageCache extends CacheManager {
         // transfer. Its headers usually supply all the metadata we need.
         await getFileStream(
           url,
-          key: displayKey(url, thumbnail: thumbnail),
+          key: displayKey(url),
         ).firstWhere((event) => event is FileInfo);
         AuthSession.ensureRevision(revision);
         final info = mediaInfo(url);
@@ -346,8 +326,8 @@ class PrivateImageCache extends CacheManager {
   Future<void> removeFile(String key) async {
     await super.removeFile(key);
     await super.removeFile(_previewKey(key));
-    await super.removeFile(thumbKey(key));
-    await super.removeFile(_legacyThumbKey(key));
+    await super.removeFile('thumb-v1-384:$key');
+    await super.removeFile('thumb-v1-640:$key');
     await super.removeFile(_infoKey(key));
     await super.removeFile('info-response:$key');
     _state.originals.remove(key);

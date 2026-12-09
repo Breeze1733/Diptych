@@ -16,9 +16,8 @@ import 'selected_date_provider.dart';
 
 /// 后台图片预加载队列管理：
 /// 异步并行下载未缓存图片，同时持有 CPU WakeLock 和前台通知保活服务，确保切后台时网络不中断
-typedef _Preload = ({String url, bool thumbnail});
-final Set<_Preload> _pendingPreloadUrls = {};
-final Set<_Preload> _inFlightPreloadUrls = {};
+final Set<String> _pendingPreloadUrls = {};
+final Set<String> _inFlightPreloadUrls = {};
 bool _isPreloadWorkerRunning = false;
 int _preloadTotalCount = 0;
 int _preloadDoneCount = 0;
@@ -38,10 +37,8 @@ void preloadDayImages(List<Moment> moments) {
       if (m.imageUrls.isNotEmpty) m.imageUrls.first,
   };
   _preloadImageUrls({
-    for (final url in covers) (url: url, thumbnail: false),
-    for (final m in moments)
-      for (final url in m.imageUrls)
-        if (!covers.contains(url)) (url: url, thumbnail: true),
+    ...covers,
+    for (final m in moments) ...m.imageUrls,
   });
 }
 
@@ -49,31 +46,25 @@ void preloadSharedMomentImages(SharedMoment moment) {
   _preloadImageUrls({
     for (final block in moment.blocks)
       if (block.type == SharedMomentBlockType.image)
-        (url: block.imageUrl, thumbnail: true),
+        block.imageUrl,
   });
 }
 
-void _preloadImageUrls(Set<_Preload> targetUrls) {
+void _preloadImageUrls(Set<String> targetUrls) {
   if (targetUrls.isEmpty) return;
 
   // 异步处理，绝不阻塞 UI 渲染
   Future(() async {
     final cacheManager = PrivateImageCache();
-    final newUrls = <_Preload>[];
+    final newUrls = <String>[];
 
     for (final url in targetUrls) {
-      if (url.url.isEmpty ||
+      if (url.isEmpty ||
           _inFlightPreloadUrls.contains(url) ||
           _pendingPreloadUrls.contains(url)) {
         continue;
       }
-      final fileInfo =
-          await cacheManager.getFileFromCache(url.url) ??
-          (!url.thumbnail
-              ? null
-              : await cacheManager.getFileFromCache(
-                  cacheManager.thumbKey(url.url),
-                ));
+      final fileInfo = await cacheManager.getFileFromCache(url);
       if (fileInfo == null) {
         newUrls.add(url);
       }
@@ -117,13 +108,7 @@ Future<void> _runPreloadWorker() async {
         currentBatch.map((url) async {
           try {
             await cacheManager
-                .getFileStream(
-                  url.url,
-                  key: cacheManager.displayKey(
-                    url.url,
-                    thumbnail: url.thumbnail,
-                  ),
-                )
+                .getFileStream(url, key: cacheManager.displayKey(url))
                 .drain<void>();
           } catch (_) {
           } finally {

@@ -670,13 +670,12 @@ class _MomentCardState extends State<MomentCard> {
                       PrivateNetworkImage(
                         imageUrl: url,
                         usePreview: true,
-                        thumbnail: true,
                         fit: BoxFit.cover,
                         placeholder: (_, imageUrl) =>
                             ImageDownloadPlaceholder(url: imageUrl),
                         errorWidget: (_, _, _) => _imagePlaceholder(),
                       ),
-                      _MomentCoverLiveBadge(url: url, thumbnail: true),
+                      _MomentCoverLiveBadge(url: url),
                     ],
                   ),
                 ),
@@ -699,8 +698,7 @@ class _MomentCardState extends State<MomentCard> {
 /// 动态卡片封面图上的实况角标
 class _MomentCoverLiveBadge extends StatefulWidget {
   final String url;
-  final bool thumbnail;
-  const _MomentCoverLiveBadge({required this.url, this.thumbnail = false});
+  const _MomentCoverLiveBadge({required this.url});
 
   @override
   State<_MomentCoverLiveBadge> createState() => _MomentCoverLiveBadgeState();
@@ -718,8 +716,7 @@ class _MomentCoverLiveBadgeState extends State<_MomentCoverLiveBadge> {
   @override
   void didUpdateWidget(_MomentCoverLiveBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url ||
-        oldWidget.thumbnail != widget.thumbnail) {
+    if (oldWidget.url != widget.url) {
       _isMotion = false;
       _checkMotion();
     }
@@ -727,10 +724,7 @@ class _MomentCoverLiveBadgeState extends State<_MomentCoverLiveBadge> {
 
   Future<void> _checkMotion() async {
     final url = widget.url;
-    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(
-      url,
-      thumbnail: widget.thumbnail,
-    );
+    final isMotion = await MotionPhotoHelper.isMotionPhotoUrl(url);
     if (mounted && widget.url == url && isMotion != _isMotion) {
       setState(() => _isMotion = isMotion);
     }

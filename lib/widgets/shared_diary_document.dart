@@ -173,7 +173,6 @@ class _SharedImageGridState extends State<_SharedImageGrid> {
                           child: PrivateNetworkImage(
                             imageUrl: block.imageUrl,
                             usePreview: true,
-                            thumbnail: true,
                             fit: BoxFit.cover,
                             placeholder: (_, url) =>
                                 ImageDownloadPlaceholder(url: url),

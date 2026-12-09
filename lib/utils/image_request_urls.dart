@@ -13,14 +13,13 @@ class ImageRequestUrls {
         RegExp(r'^/(?:api/)?uploads/[^/]+$').hasMatch(uri.path);
   }
 
-  static String variant(String url, String variant, {bool thumbnail = false}) {
-    final uri = Uri.parse(url);
+  static String variant(String url, String variant) {
+    final uri = Uri.parse(original(url));
     return uri
         .replace(
           queryParameters: {
             ...uri.queryParameters,
             'variant': variant,
-            if (thumbnail) 'tsz': '384',
             if (variant != 'original') 'pv': '1',
           },
         )
