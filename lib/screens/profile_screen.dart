@@ -321,7 +321,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       ),
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isClearingCache = true;
@@ -329,17 +329,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     });
 
     try {
-      final freed = await CacheHelper.clearAllCache();
-      if (!mounted) return;
-      final newSize = await CacheHelper.getTotalCacheSize();
+      final result = await CacheHelper.clearAllCache();
       if (!mounted) return;
       setState(() {
         _isClearingCache = false;
-        _cacheSizeText = CacheHelper.formatSize(newSize);
+        _cacheSizeText = CacheHelper.formatSize(result.remaining);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已释放 ${CacheHelper.formatSize(freed)}'),
+          content: Text('已释放 ${CacheHelper.formatSize(result.freed)}'),
           backgroundColor: SettingsTheme.ink,
         ),
       );

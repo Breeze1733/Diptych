@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/painting.dart' show imageCache;
@@ -20,31 +21,15 @@ class CacheHelper {
     'cache_all_dates_',
   ];
 
-  /// 计算各来源缓存大小（字节），返回分类明细
-  static Future<Map<String, int>> getCacheSizeDetails() async {
+  /// 估算缓存总大小（字节）。
+  static Future<int> getTotalCacheSize() async {
     final prefs = await SharedPreferences.getInstance();
     final tempDir = await getTemporaryDirectory();
-
-    final results = await Future.wait([
-      _getPrefsCacheSize(prefs),
-      _getDirSize(tempDir),
-    ]);
-
-    return {'日记/用户缓存': results[0], '图片缓存(temp)': results[1]};
+    return _getPrefsCacheSize(prefs) + await _getDirSize(tempDir);
   }
 
-  /// 计算总缓存大小
-  static Future<int> getTotalCacheSize() async {
-    final details = await getCacheSizeDetails();
-    int total = 0;
-    for (final v in details.values) {
-      total += v;
-    }
-    return total;
-  }
-
-  /// 清理所有缓存，返回释放的字节数
-  static Future<int> clearAllCache() async {
+  /// 清理所有缓存，返回释放和剩余的字节数
+  static Future<({int freed, int remaining})> clearAllCache() async {
     final before = await getTotalCacheSize();
 
     // 1. SharedPreferences 缓存
@@ -63,7 +48,7 @@ class CacheHelper {
     await _clearDirContents(await getTemporaryDirectory());
 
     final after = await getTotalCacheSize();
-    return before - after;
+    return (freed: before > after ? before - after : 0, remaining: after);
   }
 
   /// 格式化字节为可读字符串
@@ -78,11 +63,12 @@ class CacheHelper {
 
   // ─── 私有辅助 ───
 
-  static Future<int> _getPrefsCacheSize(SharedPreferences prefs) async {
+  static int _getPrefsCacheSize(SharedPreferences prefs) {
     int size = 0;
     for (final key in prefs.getKeys()) {
       if (_cacheKeyPrefixes.any((p) => key.startsWith(p))) {
-        size += (prefs.getString(key)?.length ?? 0);
+        final value = prefs.getString(key);
+        if (value != null) size += utf8.encode(value).length;
       }
     }
     return size;
@@ -90,7 +76,7 @@ class CacheHelper {
 
   static Future<void> _clearPrefsCache() async {
     final prefs = await SharedPreferences.getInstance();
-    for (final key in prefs.getKeys().toList()) {
+    for (final key in prefs.getKeys()) {
       if (_cacheKeyPrefixes.any((p) => key.startsWith(p))) {
         await prefs.remove(key);
       }
@@ -102,7 +88,10 @@ class CacheHelper {
     if (!await dir.exists()) return 0;
     int total = 0;
     try {
-      await for (final entity in dir.list(recursive: true)) {
+      await for (final entity in dir.list(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (entity is File) {
           total += await entity.length();
         }
@@ -115,7 +104,7 @@ class CacheHelper {
   static Future<void> _clearDirContents(Directory dir) async {
     if (!await dir.exists()) return;
     try {
-      await for (final entity in dir.list()) {
+      await for (final entity in dir.list(followLinks: false)) {
         try {
           await entity.delete(recursive: true);
         } catch (_) {}

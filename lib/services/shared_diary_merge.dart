@@ -25,12 +25,12 @@ List<SharedMomentBlock> applySharedImageOrder({
       )
       .map((block) => block.id)
       .toSet();
-  final desired = desiredImageIds
-      .where((id) => byId[id]?.type == SharedMomentBlockType.image)
-      .toList(growable: true);
-  for (final id in actorImageIds) {
-    if (!desired.contains(id)) desired.add(id);
-  }
+  final orderedIds =
+      desiredImageIds
+          .where((id) => byId[id]?.type == SharedMomentBlockType.image)
+          .toSet()
+        ..addAll(actorImageIds);
+  final desired = orderedIds.toList();
 
   final desiredForeign = desired
       .where((id) => !actorImageIds.contains(id))

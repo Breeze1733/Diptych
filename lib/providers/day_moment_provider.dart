@@ -9,6 +9,7 @@ import '../models/shared_moment.dart';
 import '../services/auth_session.dart';
 import '../services/cache_service.dart';
 import '../services/private_image_cache.dart';
+import '../services/image_preload_queue.dart';
 import '../utils/date_helper.dart';
 import '../services/transfer_keep_alive.dart';
 import 'auth_provider.dart';
@@ -16,13 +17,12 @@ import 'selected_date_provider.dart';
 
 /// 后台图片预加载队列管理：
 /// 异步并行下载未缓存图片，同时持有 CPU WakeLock 和前台通知保活服务，确保切后台时网络不中断
-final Set<String> _pendingPreloadUrls = {};
-final Set<String> _inFlightPreloadUrls = {};
+final _preloadQueue = ImagePreloadQueue();
 bool _isPreloadWorkerRunning = false;
 int _preloadTotalCount = 0;
 int _preloadDoneCount = 0;
 
-Future<({T? value, Object? error})> _capture<T>(Future<T> future) async {
+Future<({T? value, Object? error})> _capture<T>(Future<T>? future) async {
   try {
     return (value: await future, error: null);
   } catch (error) {
@@ -36,17 +36,13 @@ void preloadDayImages(List<Moment> moments) {
     for (final m in moments)
       if (m.imageUrls.isNotEmpty) m.imageUrls.first,
   };
-  _preloadImageUrls({
-    ...covers,
-    for (final m in moments) ...m.imageUrls,
-  });
+  _preloadImageUrls({...covers, for (final m in moments) ...m.imageUrls});
 }
 
 void preloadSharedMomentImages(SharedMoment moment) {
   _preloadImageUrls({
     for (final block in moment.blocks)
-      if (block.type == SharedMomentBlockType.image)
-        block.imageUrl,
+      if (block.type == SharedMomentBlockType.image) block.imageUrl,
   });
 }
 
@@ -56,24 +52,12 @@ void _preloadImageUrls(Set<String> targetUrls) {
   // 异步处理，绝不阻塞 UI 渲染
   Future(() async {
     final cacheManager = PrivateImageCache();
-    final newUrls = <String>[];
-
-    for (final url in targetUrls) {
-      if (url.isEmpty ||
-          _inFlightPreloadUrls.contains(url) ||
-          _pendingPreloadUrls.contains(url)) {
-        continue;
-      }
-      final fileInfo = await cacheManager.getFileFromCache(url);
-      if (fileInfo == null) {
-        newUrls.add(url);
-      }
-    }
-
-    if (newUrls.isEmpty) return;
-
-    _pendingPreloadUrls.addAll(newUrls);
-    _preloadTotalCount += newUrls.length;
+    final added = await _preloadQueue.enqueueUncached(
+      targetUrls,
+      isCached: (url) async => await cacheManager.getFileFromCache(url) != null,
+    );
+    if (added == 0) return;
+    _preloadTotalCount += added;
 
     if (!_isPreloadWorkerRunning) {
       _runPreloadWorker();
@@ -91,11 +75,9 @@ Future<void> _runPreloadWorker() async {
     content: '正在缓存照片...',
   );
   try {
-    while (_pendingPreloadUrls.isNotEmpty) {
+    while (_preloadQueue.hasPending) {
       // Leave four of the six download slots available to visible photos.
-      final currentBatch = _pendingPreloadUrls.take(2).toList();
-      _pendingPreloadUrls.removeAll(currentBatch);
-      _inFlightPreloadUrls.addAll(currentBatch);
+      final currentBatch = _preloadQueue.take(2);
 
       await lease.update(
         title: 'Diptych 照片缓存',
@@ -112,7 +94,7 @@ Future<void> _runPreloadWorker() async {
                 .drain<void>();
           } catch (_) {
           } finally {
-            _inFlightPreloadUrls.remove(url);
+            _preloadQueue.finish(url);
             _preloadDoneCount++;
             await lease.update(
               title: 'Diptych 照片缓存',
@@ -128,8 +110,6 @@ Future<void> _runPreloadWorker() async {
     _isPreloadWorkerRunning = false;
     _preloadTotalCount = 0;
     _preloadDoneCount = 0;
-    _pendingPreloadUrls.clear();
-    _inFlightPreloadUrls.clear();
     await lease.release();
   }
 }
@@ -320,39 +300,41 @@ Future<SharedMoment?> _loadSharedMoment(Ref ref, String dateStr) async {
 }
 
 /// 日历标记数据（纯本地缓存优先；仅首次无缓存时调一次 API）
-final FutureProvider<CalendarMarkedDates> markedDatesProvider =
-    FutureProvider<CalendarMarkedDates>((ref) async {
-      final cachedA = await CacheService.loadMarkedDates('A');
-      final cachedB = await CacheService.loadMarkedDates('B');
-      final cachedShared = await CacheService.loadSharedMomentDates();
+final FutureProvider<CalendarMarkedDates>
+markedDatesProvider = FutureProvider<CalendarMarkedDates>((ref) async {
+  final cachedA = await CacheService.loadMarkedDates('A');
+  final cachedB = await CacheService.loadMarkedDates('B');
+  final cachedShared = await CacheService.loadSharedMomentDates();
 
-      if (cachedA != null && cachedB != null && cachedShared != null) {
-        // 缓存命中（包括空数据）→ 秒返
-        return _mergeSharedCalendarDates(cachedA, cachedB, cachedShared);
-      }
+  if (cachedA != null && cachedB != null && cachedShared != null) {
+    // 缓存命中（包括空数据）→ 秒返
+    return _mergeSharedCalendarDates(cachedA, cachedB, cachedShared);
+  }
 
-      // 首次使用 / 缓存缺失 → 从后端拉取全量
-      final apiService = ref.read(apiServiceProvider);
-      final (legacyResult, sharedResult) = await (
-        _capture(apiService.getCalendarDates()),
-        _capture(apiService.getSharedMomentDates()),
-      ).wait;
-      final map = legacyResult.value;
-      final sharedDates = sharedResult.value;
-      if (map != null) {
-        final listA = map['A'] ?? [];
-        final listB = map['B'] ?? [];
-        await CacheService.overwriteAllCalendarDates(listA, listB);
-      }
-      if (sharedDates != null) {
-        await CacheService.saveSharedMomentDates(sharedDates);
-      }
-      return _mergeSharedCalendarDates(
-        map?['A'] ?? cachedA ?? const [],
-        map?['B'] ?? cachedB ?? const [],
-        sharedDates ?? cachedShared ?? const [],
-      );
-    });
+  // 普通日记接口同时返回 A/B；共写日期独立缓存。
+  final apiService = ref.read(apiServiceProvider);
+  final (legacyResult, sharedResult) = await (
+    _capture(
+      cachedA == null || cachedB == null ? apiService.getCalendarDates() : null,
+    ),
+    _capture(cachedShared == null ? apiService.getSharedMomentDates() : null),
+  ).wait;
+  final map = legacyResult.value;
+  final sharedDates = sharedResult.value;
+  if (map != null) {
+    final listA = map['A'] ?? [];
+    final listB = map['B'] ?? [];
+    await CacheService.overwriteAllCalendarDates(listA, listB);
+  }
+  if (sharedDates != null) {
+    await CacheService.saveSharedMomentDates(sharedDates);
+  }
+  return _mergeSharedCalendarDates(
+    map?['A'] ?? cachedA ?? const [],
+    map?['B'] ?? cachedB ?? const [],
+    sharedDates ?? cachedShared ?? const [],
+  );
+});
 
 CalendarMarkedDates _mergeSharedCalendarDates(
   List<String> datesA,

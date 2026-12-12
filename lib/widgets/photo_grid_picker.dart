@@ -391,8 +391,7 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
     bool showDeleteButton = true,
   }) {
     final entry = entries[index];
-    final progress = progressProvider?.call(entry);
-    final isMerging = progress == 1.0;
+    final isMerging = progressProvider?.call(entry) == 1.0;
     final borderColor = borderColorProvider?.call(index);
     final image = entry.isLocal
         ? LayoutBuilder(
@@ -433,37 +432,34 @@ class _PhotoGridPickerState extends State<PhotoGridPicker> {
           fit: StackFit.expand,
           children: [
             image,
-            // 上传中半透明遮罩与圆圈进度显示
+            // 上传和合并共用遮罩，文案显示当前阶段。
             if (status == PhotoUploadStatus.uploading)
               Container(
                 color: Colors.black45,
                 alignment: Alignment.center,
-                child: Stack(
-                  alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
-                      width: 36,
-                      height: 36,
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
                       child: CircularProgressIndicator(
-                        value: isMerging || progress == 0 ? null : progress,
-                        strokeWidth: 3.0,
+                        strokeWidth: 2.5,
                         backgroundColor: Colors.white24,
-                        valueColor: const AlwaysStoppedAnimation<Color>(
+                        valueColor: AlwaysStoppedAnimation<Color>(
                           Colors.white,
                         ),
                       ),
                     ),
-                    if (progress != null)
-                      Text(
-                        isMerging
-                            ? '合并中'
-                            : '${(progress * 100).clamp(0, 99).toInt()}%',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                        ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isMerging ? '合并中' : '上传中',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
                       ),
+                    ),
                   ],
                 ),
               ),
