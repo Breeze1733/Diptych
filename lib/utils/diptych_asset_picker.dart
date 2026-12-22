@@ -3,13 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import '../constants/app_theme.dart';
 
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
-import 'package:photo_view/photo_view.dart';
-import 'package:photo_view/photo_view_gallery.dart';
 import 'package:video_player/video_player.dart';
 
 import '../widgets/photo_grid_picker.dart';
 import '../widgets/live_photo_badge.dart';
 import '../widgets/image_preview_chrome.dart';
+import '../widgets/preview_gallery.dart';
 import 'motion_photo_helper.dart';
 
 /// 安全的 AssetPickerProvider，防止当相册为空时出现空指针崩溃导致灰色死锁
@@ -143,7 +142,7 @@ class DiptychAssetPickerBuilderDelegate
     final result = await Navigator.of(context).push<List<AssetEntity>>(
       MaterialPageRoute(
         builder: (_) => _DiptychAssetViewerScreen(
-          previewAssets: current,
+          previewAssets: List.unmodifiable(current),
           initialIndex: effectiveIndex >= 0 ? effectiveIndex : 0,
           provider: provider,
           liveAssetIds: liveAssetIds,
@@ -846,8 +845,38 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
   VideoPlayerController? _videoController;
   bool _isMotionPhoto = false;
   bool _isPlaying = false;
-  bool _controlsVisible = true;
+  // Initially show only the bottom actions. A tap reveals the toolbar,
+  // then subsequent taps toggle both overlays together.
+  bool? _controlsVisible;
   int _checkingIndex = -1;
+
+  // Keep quick confirmation for untouched photos, but never implicitly
+  // reselect a photo the user has explicitly unchecked.
+  final _deselected = <String>{};
+
+  void _confirm(AssetEntity asset) {
+    if (widget.provider.selectedAssets.isEmpty) {
+      widget.provider.selectAsset(asset);
+    }
+    Navigator.pop(context, widget.provider.selectedAssets);
+  }
+
+  void _toggleSelection(AssetEntity asset) {
+    final provider = widget.provider;
+    if (!provider.selectedAssets.contains(asset)) {
+      provider.selectAsset(asset);
+      if (provider.selectedAssets.contains(asset)) _deselected.remove(asset.id);
+      return;
+    }
+    _deselected.add(asset.id);
+    provider.unSelectAsset(asset);
+    if (widget.liveAssetIds.remove(asset.id)) {
+      widget.liveNotifier.value++;
+      _videoController?.pause();
+      _videoController?.seekTo(Duration.zero);
+      setState(() => _isPlaying = false);
+    }
+  }
 
   @override
   void initState() {
@@ -943,37 +972,28 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
       body: Stack(
         children: [
           // 1. 照片手势缩放与翻页
-          PhotoViewGallery.builder(
+          PreviewGallery(
             itemCount: widget.previewAssets.length,
-            builder: (context, index) => PhotoViewGalleryPageOptions(
-              imageProvider: AssetEntityImageProvider(
-                widget.previewAssets[index],
-                isOriginal: true,
-              ),
-              initialScale: PhotoViewComputedScale.contained,
-              minScale: PhotoViewComputedScale.contained,
-              maxScale: PhotoViewComputedScale.covered * 4.0,
-              onTapUp: (_, _, _) =>
-                  setState(() => _controlsVisible = !_controlsVisible),
-              gestureDetectorBehavior: HitTestBehavior.opaque,
-            ),
-            loadingBuilder: (context, event) => Center(
+            imageAt: (index) =>
+                AssetEntityImageProvider(widget.previewAssets[index]),
+            toolbarVisible: _controlsVisible == true,
+            bottomVisible: _controlsVisible != false,
+            toolbarHeight: 60,
+            onTap: () =>
+                setState(() => _controlsVisible = _controlsVisible != true),
+            loadingBuilder: (index) => Center(
               child: Image(
                 image: AssetEntityImageProvider(
-                  widget.previewAssets[_currentIndex.clamp(
-                    0,
-                    widget.previewAssets.length - 1,
-                  )],
+                  widget.previewAssets[index],
                   isOriginal: false,
                   thumbnailSize: const ThumbnailSize.square(400),
                 ),
                 fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
               ),
             ),
             pageController: _pageController,
             onPageChanged: _onPageChanged,
-            backgroundDecoration: const BoxDecoration(color: Colors.black),
-            gaplessPlayback: true,
           ),
 
           // 2. 视频贴合层：播放中显示
@@ -998,7 +1018,7 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
             left: 0,
             right: 0,
             child: ImagePreviewChrome(
-              visible: _controlsVisible,
+              visible: _controlsVisible == true,
               child: ImagePreviewGlass(
                 child: Padding(
                   padding: EdgeInsets.only(
@@ -1034,29 +1054,37 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
                               .contains(currentAsset);
                           return GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              widget.provider.selectAsset(currentAsset);
-                            },
-                            child: Container(
-                              width: 26,
-                              height: 26,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: isSelected
-                                    ? AppTheme.primaryColor
-                                    : Colors.black38,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 1.5,
+                            onTap: () => _toggleSelection(currentAsset),
+                            child: Semantics(
+                              button: true,
+                              checked: isSelected,
+                              label: isSelected ? '取消选择照片' : '选择照片',
+                              child: SizedBox.square(
+                                dimension: 48,
+                                child: Center(
+                                  child: Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isSelected
+                                          ? AppTheme.primaryColor
+                                          : Colors.black38,
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: isSelected
+                                        ? const Icon(
+                                            Icons.check,
+                                            size: 16,
+                                            color: Colors.white,
+                                          )
+                                        : null,
+                                  ),
                                 ),
                               ),
-                              child: isSelected
-                                  ? const Icon(
-                                      Icons.check,
-                                      size: 16,
-                                      color: Colors.white,
-                                    )
-                                  : null,
                             ),
                           );
                         },
@@ -1074,7 +1102,7 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
             right: 0,
             bottom: 0,
             child: ImagePreviewChrome(
-              visible: _controlsVisible,
+              visible: _controlsVisible != false,
               child: ImagePreviewGlass(
                 child: Padding(
                   padding: EdgeInsets.only(
@@ -1200,15 +1228,11 @@ class _DiptychAssetViewerScreenState extends State<_DiptychAssetViewerScreen> {
                                 borderRadius: BorderRadius.circular(6),
                               ),
                             ),
-                            onPressed: () {
-                              if (widget.provider.selectedAssets.isEmpty) {
-                                widget.provider.selectAsset(currentAsset);
-                              }
-                              Navigator.pop(
-                                context,
-                                widget.provider.selectedAssets,
-                              );
-                            },
+                            onPressed:
+                                count == 0 &&
+                                    _deselected.contains(currentAsset.id)
+                                ? null
+                                : () => _confirm(currentAsset),
                             child: Text(
                               label,
                               style: const TextStyle(

@@ -5,8 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:photo_view/photo_view.dart';
-import 'package:photo_view/photo_view_gallery.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/private_image_cache.dart';
@@ -15,6 +13,7 @@ import '../utils/file_helper.dart';
 import '../utils/motion_photo_helper.dart';
 import 'photo_grid_picker.dart';
 import 'image_preview_chrome.dart';
+import 'preview_gallery.dart';
 import 'image_download_placeholder.dart';
 import 'private_network_image.dart';
 
@@ -223,7 +222,9 @@ class _FullScreenImageState extends State<FullScreenImage> {
   late PageController _pageController;
   bool _isDownloading = false;
   String? _downloadingUrl;
-  bool _controlsVisible = true;
+  // Initially show only the bottom actions. A tap reveals the toolbar,
+  // then subsequent taps toggle both overlays together.
+  bool? _controlsVisible;
   StreamSubscription<String>? _cacheSubscription;
   final _originalRequests = <String, Future<File>>{};
   PrivateImageCache get _cache => widget.cacheManager ?? PrivateImageCache();
@@ -665,41 +666,16 @@ class _FullScreenImageState extends State<FullScreenImage> {
           key: const ValueKey('image-preview-canvas'),
           fit: StackFit.expand,
           children: [
-            // 1. 底层：完整的 PhotoViewGallery（包含双指缩放、放大后拖动、边缘翻页手势，完全不破坏原有体验）
-            PhotoViewGallery.builder(
+            PreviewGallery(
               itemCount: _totalCount,
-              builder: (context, index) => PhotoViewGalleryPageOptions(
-                imageProvider: _getImageProvider(index),
-                initialScale: PhotoViewComputedScale.contained,
-                minScale: PhotoViewComputedScale.contained,
-                maxScale: PhotoViewComputedScale.covered * 4.0,
-                onTapUp: (_, _, _) =>
-                    setState(() => _controlsVisible = !_controlsVisible),
-                gestureDetectorBehavior: HitTestBehavior.opaque,
-                errorBuilder: (_, error, _) => Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.broken_image,
-                        size: 48,
-                        color: Colors.white54,
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        '图片加载失败',
-                        style: TextStyle(color: Colors.white54),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              loadingBuilder: (context, _) {
-                // Each gallery page has its own provider, including neighbors
-                // loaded while swiping. Do not use the current page's URL here.
-                final provider = context
-                    .findAncestorWidgetOfExactType<PhotoView>()
-                    ?.imageProvider;
+              imageAt: _getImageProvider,
+              toolbarVisible: _controlsVisible == true,
+              bottomVisible: _controlsVisible != false,
+              toolbarHeight: 56,
+              onTap: () =>
+                  setState(() => _controlsVisible = _controlsVisible != true),
+              loadingBuilder: (index) {
+                final provider = _getImageProvider(index);
                 if (provider is CachedNetworkImageProvider) {
                   return ImageDownloadPlaceholder(
                     url: provider.url,
@@ -717,8 +693,6 @@ class _FullScreenImageState extends State<FullScreenImage> {
               },
               pageController: _pageController,
               onPageChanged: _onPageChanged,
-              backgroundDecoration: const BoxDecoration(color: Colors.black),
-              gaplessPlayback: true,
             ),
 
             // 2. 视频层：仅在播放状态下贴合覆盖，通过 IgnorePointer 确保手势依然能透传，播完自动退出
@@ -742,7 +716,7 @@ class _FullScreenImageState extends State<FullScreenImage> {
               left: 0,
               right: 0,
               child: ImagePreviewChrome(
-                visible: _controlsVisible,
+                visible: _controlsVisible == true,
                 child: ImagePreviewGlass(
                   key: const ValueKey('image-preview-toolbar'),
                   child: SafeArea(
@@ -815,7 +789,7 @@ class _FullScreenImageState extends State<FullScreenImage> {
                 left: 16,
                 bottom: MediaQuery.paddingOf(context).bottom + 24,
                 child: ImagePreviewChrome(
-                  visible: _controlsVisible,
+                  visible: _controlsVisible != false,
                   child: _buildLiveButton(),
                 ),
               ),
@@ -824,7 +798,7 @@ class _FullScreenImageState extends State<FullScreenImage> {
                 right: 16,
                 bottom: MediaQuery.paddingOf(context).bottom + 24,
                 child: ImagePreviewChrome(
-                  visible: _controlsVisible,
+                  visible: _controlsVisible != false,
                   child: _buildOriginalButton(_currentUrl!),
                 ),
               ),

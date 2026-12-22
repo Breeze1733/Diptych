@@ -13,7 +13,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)]()
 [![Dart](https://img.shields.io/badge/Dart-3.13%2B-0175C2?style=flat-square&logo=dart&logoColor=white)]()
 [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)]()
-[![Version](https://img.shields.io/badge/Version-1.3.5-4B8BBE?style=flat-square)]()
+[![Version](https://img.shields.io/badge/Version-1.3.6-4B8BBE?style=flat-square)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)]()
 [![Repo Size](https://img.shields.io/github/repo-size/Breeze1733/Diptych?style=flat-square&label=repo%20size)]()
 [![Last Commit](https://img.shields.io/github/last-commit/Breeze1733/Diptych?style=flat-square&label=last%20commit)]()
@@ -180,6 +180,7 @@ lib/
     ├── date_header.dart       # 紧凑日期切换栏与日历入口
     ├── day_split_view.dart    # 左右分屏日记展示容器
     ├── frosted_pill_button.dart # 墨蓝实心主操作按钮（保留原组件接口）
+    ├── preview_gallery.dart   # 相册和日记共用的全屏预览，长图按屏宽从顶部展示
     ├── image_gallery.dart     # 全屏手势画廊（原图高清预览、微信手势与实况轻触播放）
     ├── image_preview_chrome.dart # 可隐藏的图片操作层与磨砂玻璃面板
     ├── live_photo_badge.dart  # 实况照片动态徽标与开关角标
