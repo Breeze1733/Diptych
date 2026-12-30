@@ -15,7 +15,9 @@ import '../services/cache_service.dart';
 import '../services/draft_service.dart';
 import '../services/moment_save_service.dart';
 import '../services/api_service.dart';
+import '../controllers/moment_editor_snapshot.dart';
 import '../controllers/moment_upload_controller.dart';
+import '../widgets/moment_conflict_dialog.dart';
 import 'shared_diary_editor_screen.dart';
 import '../utils/date_helper.dart';
 import '../utils/motion_photo_helper.dart';
@@ -51,7 +53,7 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
   bool _isSwitchingShared = false;
 
   /// 快照：记录最近一次已保存/已恢复到草稿的状态，用于判定是否有尚未存草稿的修改
-  _EditorSnapshot? _lastSavedDraftSnapshot;
+  MomentEditorSnapshot? _lastSavedDraftSnapshot;
 
   /// 是否发布/保存成功，成功后退出不需要触发防手滑拦截
   bool _hasSavedSuccessfully = false;
@@ -66,73 +68,31 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
   Object? _draftLoadError;
 
   Map<String, String> get _uploadedUrls => _uploads.uploadedUrls;
-  Map<String, bool> get _uploadedIsLive => _uploads.uploadedIsLive;
   Map<String, PhotoUploadStatus> get _uploadStatuses => _uploads.statuses;
   Map<String, double> get _uploadProgress => _uploads.progress;
 
-  bool get _isEdit => widget.existingMoment != null;
+  late Moment? _baseMoment = widget.existingMoment;
+  bool _needsReview = false;
+  bool get _isEdit => _baseMoment != null;
 
   String get _dateStr => DateHelper.toDateStr(widget.date);
 
-  List<DraftPhotoItem> _buildDraftItems() {
-    final items = <DraftPhotoItem>[];
-    for (final p in _photos) {
-      if (p.isLocal && p.file != null) {
-        final path = p.file!.path;
-        items.add(
-          DraftPhotoItem(
-            isLocal: true,
-            file: p.file,
-            isMotion: p.isMotion,
-            uploadLive: p.uploadLive,
-            uploadedUrl: _uploadedUrls[path],
-            uploadedLive: _uploadedIsLive[path],
-          ),
-        );
-      } else if (!p.isLocal && p.url != null) {
-        items.add(
-          DraftPhotoItem(
-            isLocal: false,
-            url: p.url,
-            isMotion: p.isMotion,
-            uploadLive: p.uploadLive,
-          ),
-        );
-      }
-    }
-    return items;
-  }
-
-  _EditorSnapshot _takeCurrentSnapshot() {
-    return _EditorSnapshot(
-      feeling: _feelingController.text,
-      mood: _mood,
-      photoKeys: [
-        for (final p in _photos)
-          if (p.isLocal && p.file != null)
-            'local:${p.file!.path}:${p.uploadLive}'
-          else if (!p.isLocal && p.url != null)
-            'remote:${p.url}',
-      ],
-    );
-  }
+  MomentEditorSnapshot _takeCurrentSnapshot() => MomentEditorSnapshot(
+    feeling: _feelingController.text,
+    mood: _mood,
+    photos: _photos,
+    uploadedUrls: _uploadedUrls,
+    uploadedIsLive: _uploads.uploadedIsLive,
+  );
 
   bool get _hasChanges {
     if (_hasSavedSuccessfully) return false;
+    final saved = _lastSavedDraftSnapshot;
+    if (saved != null)
+      return !saved.matches(_feelingController.text, _mood, _photos);
 
-    // 1. 如果当前状态与最近一次保存/加载的草稿完全一致，说明没有未存草稿的新修改
-    if (_lastSavedDraftSnapshot != null &&
-        _lastSavedDraftSnapshot!.matches(
-          _feelingController.text,
-          _mood,
-          _photos,
-        )) {
-      return false;
-    }
-
-    // 2. 如果无草稿快照（未存草稿或已清空草稿）：
     if (_isEdit) {
-      final orig = widget.existingMoment!;
+      final orig = _baseMoment!;
       if (_feelingController.text.trim() != orig.feeling.trim()) return true;
       if (_mood != orig.mood) return true;
       if (_photos.length != orig.imageUrls.length) return true;
@@ -218,6 +178,11 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
   }
 
   Future<void> _applyDraft(DraftData draft) async {
+    // A restored draft must not silently inherit a newer revision from the reader.
+    _needsReview =
+        _baseMoment != null &&
+        (draft.baseId != _baseMoment!.id ||
+            draft.baseRevision != _baseMoment!.revision);
     final loadedPhotos = <PhotoEntry>[];
 
     if (draft.photoItems.isNotEmpty) {
@@ -340,6 +305,8 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
   }
 
   Future<void> _handleSave() async {
+    if (_isSaving || _isSavingDraft || _isLoadingDraft || _isImportingPhotos)
+      return;
     setState(() => _isSaving = true);
     _uploads.setPublishing(true);
     try {
@@ -349,6 +316,12 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
       final currentUser = ref.read(currentUserProvider);
       if (currentUser == null || currentUser.uid != _draftStore.userId) {
         throw StateError('登录账号已改变，请重新打开编辑页');
+      }
+      if (_needsReview && _baseMoment != null) {
+        final latest = await ref
+            .read(apiServiceProvider)
+            .getMoment(_baseMoment!.id);
+        throw MomentConflictException(latest);
       }
       await _uploads.prepareForPublish();
       if (!mounted) return;
@@ -371,7 +344,7 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
           imageUrls: [for (final url in imageUrls) replace[url] ?? url],
           feeling: _feelingController.text.trim(),
           mood: _mood,
-          existingMoment: widget.existingMoment,
+          existingMoment: _baseMoment,
           allowSharedArchiveEdit: widget.allowSharedArchiveEdit,
         ),
       );
@@ -387,7 +360,7 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
       }
       try {
         await MomentDraftStore.transferToMomentCache(
-          _buildDraftItems(),
+          _takeCurrentSnapshot().items,
           result.imageUrls,
         );
       } catch (error) {
@@ -406,6 +379,8 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
         ),
       );
       Navigator.pop(context, EditMomentResult.standardSaved);
+    } on MomentConflictException catch (conflict) {
+      if (mounted) await _reviewLatest(conflict.latest);
     } catch (error) {
       var draftSaved = false;
       try {
@@ -432,6 +407,28 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
     }
   }
 
+  Future<void> _reviewLatest(Moment latest) async {
+    if (latest.authorId != _draftStore.userId ||
+        latest.dateStr != _dateStr ||
+        latest.revision == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请更新后端并刷新日记，草稿已保留')));
+      return;
+    }
+    final proceed = await showMomentConflictDialog(context, latest);
+    if (!mounted || proceed != true) return;
+    _baseMoment = latest;
+    _needsReview = false;
+    _uploads.setCommittedUrls(latest.imageUrls);
+    try {
+      await _saveDraftInternal();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('草稿版本保存失败，请重试后再退出')));
+    }
+  }
+
   Future<void> _saveDraftInternal() async {
     if (_hasSavedSuccessfully) return;
     if (_isLoadingDraft || _draftLoadError != null) {
@@ -439,9 +436,11 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
     }
     final snapshot = _takeCurrentSnapshot();
     await _draftStore.save(
-      feeling: _feelingController.text,
-      mood: _mood,
-      items: _buildDraftItems(),
+      baseId: _needsReview ? null : _baseMoment?.id,
+      baseRevision: _needsReview ? null : _baseMoment?.revision,
+      feeling: snapshot.feeling,
+      mood: snapshot.mood,
+      items: snapshot.items,
     );
     _lastSavedDraftSnapshot = snapshot;
   }
@@ -995,6 +994,7 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
                                           'diary-feeling-input',
                                         ),
                                         controller: _feelingController,
+                                        readOnly: _isSaving || _isLoadingDraft,
                                         expands: true,
                                         minLines: null,
                                         maxLines: null,
@@ -1204,35 +1204,4 @@ class _EditMomentScreenState extends ConsumerState<EditMomentScreen> {
       );
     }),
   );
-}
-
-/// 编辑器状态快照：用于比对是否有未保存的草稿或更改
-class _EditorSnapshot {
-  final String feeling;
-  final int? mood;
-  final List<String> photoKeys;
-
-  _EditorSnapshot({
-    required this.feeling,
-    required this.mood,
-    required this.photoKeys,
-  });
-
-  bool matches(
-    String currentFeeling,
-    int? currentMood,
-    List<PhotoEntry> currentPhotos,
-  ) {
-    if (feeling.trim() != currentFeeling.trim()) return false;
-    if (mood != currentMood) return false;
-    if (photoKeys.length != currentPhotos.length) return false;
-    for (var i = 0; i < currentPhotos.length; i++) {
-      final p = currentPhotos[i];
-      final key = p.isLocal
-          ? 'local:${p.file?.path}:${p.uploadLive}'
-          : 'remote:${p.url}';
-      if (photoKeys[i] != key) return false;
-    }
-    return true;
-  }
 }

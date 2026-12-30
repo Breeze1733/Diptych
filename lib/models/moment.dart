@@ -43,6 +43,7 @@ class Comment {
 /// 动态数据模型（每天每条用户一条）
 class Moment {
   final String id;
+  final int? revision;
   final String dateStr; // YYYY-MM-DD
   final String authorId; // "A" 或 "B"
   final List<String> imageUrls; // 图片列表，第一张为封面
@@ -55,6 +56,7 @@ class Moment {
   const Moment({
     required this.id,
     required this.dateStr,
+    this.revision,
     required this.authorId,
     this.imageUrls = const [],
     required this.feeling,
@@ -84,6 +86,7 @@ class Moment {
   factory Moment.fromJson(Map<String, dynamic> json) {
     return Moment(
       id: json['id']?.toString() ?? '',
+      revision: json['revision'] as int?,
       dateStr: json['date_str'] as String? ?? '',
       authorId: json['author_id'] as String? ?? '',
       imageUrls: _parseImageUrls(json),
@@ -117,6 +120,7 @@ class Moment {
     return {
       'id': id,
       'date_str': dateStr,
+      'revision': ?revision,
       'author_id': authorId,
       'image_urls': imageUrls.map(UrlHelper.imageReference).toList(),
       'feeling': feeling,

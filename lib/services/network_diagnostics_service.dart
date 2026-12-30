@@ -192,7 +192,8 @@ class NetworkDiagnosticsService {
       throw const FormatException('Invalid version response.');
     }
     final data = body['data'] as Map;
-    if (data['version'] is! String || data['version_code'] is! num) {
+    if (data['network_probe'] != uri.queryParameters['_network_probe'] &&
+        (data['version'] is! String || data['version_code'] is! num)) {
       throw const FormatException('Missing version fields.');
     }
     return NetworkProbeSample.success(stopwatch.elapsedMilliseconds);

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -28,6 +30,9 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
   bool _isSaving = false;
   bool _isSavingDraft = false;
   String? _loadedDraft;
+  String? _postId;
+  bool _loadingDraft = true;
+  late final String _draftKey;
   bool _isExitDialogShowing = false;
   bool _hasPublishedSuccessfully = false;
 
@@ -40,22 +45,39 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
     return current.isNotEmpty;
   }
 
-  String get _draftKey {
-    final userId = ref.read(currentUserProvider)?.uid ?? 'anonymous';
-    return '${userId}_${widget.topicId}';
-  }
-
   @override
   void initState() {
     super.initState();
+    _draftKey = '${ref.read(currentUserRoleProvider)}_${widget.topicId}';
     _loadDraft();
   }
 
   Future<void> _loadDraft() async {
-    final content = await DraftService.loadTopicPost(_draftKey);
-    if (!mounted || content == null) return;
-    _contentController.text = content;
-    _loadedDraft = content.trim();
+    try {
+      final draft = await DraftService.loadTopicPost(_draftKey);
+      if (!mounted || draft == null) return;
+      _contentController.text = draft.content;
+      _loadedDraft = draft.content.trim();
+      _postId = draft.id;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('草稿读取失败，请重新打开')));
+        Navigator.pop(context);
+      }
+    } finally {
+      if (mounted) setState(() => _loadingDraft = false);
+    }
+  }
+
+  Future<void> _persist(String content, {bool publishing = false}) async {
+    if (_loadedDraft != content) _postId = null;
+    if (publishing) {
+      _postId ??=
+          'p_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(1 << 32)}';
+    }
+    await DraftService.saveTopicPost(_draftKey, content, id: _postId);
+    _loadedDraft = content;
   }
 
   @override
@@ -74,8 +96,7 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
 
     setState(() => _isSavingDraft = true);
     try {
-      await DraftService.saveTopicPost(_draftKey, content);
-      _loadedDraft = content;
+      await _persist(content);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('草稿已保存')));
@@ -112,9 +133,21 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
       progress: 0,
     );
 
+    var persisted = false;
     try {
-      await _service.createPost(widget.topicId, currentUser.uid, content);
-      await DraftService.clearTopicPost(_draftKey);
+      await _persist(content, publishing: true);
+      persisted = true;
+      await _service.createPost(
+        widget.topicId,
+        currentUser.uid,
+        content,
+        id: _postId!,
+      );
+      try {
+        await DraftService.clearTopicPost(_draftKey);
+      } catch (error) {
+        debugPrint('帖子已发布，清理本地草稿失败: $error');
+      }
       _hasPublishedSuccessfully = true;
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -126,15 +159,10 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
       Navigator.pop(context, true);
     } catch (e) {
       debugPrint('发布帖子失败: $e');
-      // 发布失败时自动保存草稿，确保用户输入的内容不丢失
-      try {
-        await DraftService.saveTopicPost(_draftKey, content);
-      } catch (_) {}
-
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('发布失败，已自动为您保存为草稿，请重试'),
+        SnackBar(
+          content: Text(persisted ? '发布失败，草稿已保留，请重试' : '草稿未能保存，请检查存储空间后重试'),
           backgroundColor: AppTheme.dangerColor,
         ),
       );
@@ -198,8 +226,7 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
       final content = _contentController.text.trim();
       if (content.isNotEmpty) {
         try {
-          await DraftService.saveTopicPost(_draftKey, content);
-          _loadedDraft = content;
+          await _persist(content);
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -208,7 +235,12 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
               ),
             );
           }
-        } catch (_) {}
+        } catch (_) {
+          if (mounted)
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('草稿保存失败，请重试')));
+          return false;
+        }
       }
       return true;
     } else {
@@ -232,7 +264,9 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
           title: const Text('写回复'),
           actions: [
             TextButton(
-              onPressed: _isSavingDraft || _isSaving ? null : _handleSaveDraft,
+              onPressed: _loadingDraft || _isSavingDraft || _isSaving
+                  ? null
+                  : _handleSaveDraft,
               child: _isSavingDraft
                   ? const SizedBox(
                       width: 16,
@@ -244,7 +278,9 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
             Padding(
               padding: const EdgeInsets.only(right: 16, left: 4),
               child: FilledButton(
-                onPressed: _isSaving || _isSavingDraft ? null : _handlePublish,
+                onPressed: _loadingDraft || _isSaving || _isSavingDraft
+                    ? null
+                    : _handlePublish,
                 style: FilledButton.styleFrom(minimumSize: const Size(72, 42)),
                 child: _isSaving
                     ? const SizedBox(
@@ -307,6 +343,7 @@ class _TopicPostScreenState extends ConsumerState<TopicPostScreen> {
                     child: TextField(
                       controller: _contentController,
                       autofocus: true,
+                      readOnly: _loadingDraft || _isSaving,
                       minLines: 12,
                       maxLines: null,
                       scrollPhysics: const NeverScrollableScrollPhysics(),

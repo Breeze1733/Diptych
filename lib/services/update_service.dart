@@ -15,6 +15,10 @@ import 'auth_session.dart';
 import 'http_request.dart';
 import 'transfer_keep_alive.dart';
 
+class ReleaseChangedException implements Exception {
+  const ReleaseChangedException();
+}
+
 /// 版本信息
 class VersionInfo {
   final String version;
@@ -167,6 +171,9 @@ class UpdateService {
                   throw TimeoutException('等待下载响应超时');
                 },
               );
+          if (streamed.statusCode == 409 || streamed.statusCode == 404) {
+            throw const ReleaseChangedException();
+          }
           if (streamed.statusCode != 200 && streamed.statusCode != 206) {
             throw Exception('下载失败，服务器返回 ${streamed.statusCode}');
           }
@@ -262,7 +269,10 @@ class UpdateService {
             } catch (_) {}
             sink = null;
           }
-          if (_disposed || AuthSession.revision != _sessionRevision) rethrow;
+          if (e is ReleaseChangedException ||
+              _disposed ||
+              AuthSession.revision != _sessionRevision)
+            rethrow;
           retryCount++;
           if (retryCount > maxRetries) {
             throw Exception('网络连接中断且重试超限: $e');

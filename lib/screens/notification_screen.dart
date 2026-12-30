@@ -35,12 +35,14 @@ class _NotificationScreenState extends ConsumerState<NotificationScreen> {
 
   Future<void> _handleMarkAllAsRead(int unreadCount) async {
     if (unreadCount == 0) return;
-    await ref.read(notificationListProvider.notifier).markAllAsRead();
+    final saved = await ref
+        .read(notificationListProvider.notifier)
+        .markAllAsRead();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('已全部标记为已读'),
-          duration: Duration(seconds: 1),
+        SnackBar(
+          content: Text(saved ? '已全部标记为已读' : '未能保存已读状态，请重试'),
+          duration: const Duration(seconds: 1),
         ),
       );
     }
@@ -73,12 +75,14 @@ class _NotificationScreenState extends ConsumerState<NotificationScreen> {
     );
 
     if (confirmed == true && mounted) {
-      await ref.read(notificationListProvider.notifier).clearAll();
+      final cleared = await ref
+          .read(notificationListProvider.notifier)
+          .clearAll();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('信箱已清空'),
-            duration: Duration(seconds: 1),
+          SnackBar(
+            content: Text(cleared ? '信箱已清空' : '清空信箱失败，请重试'),
+            duration: const Duration(seconds: 1),
           ),
         );
       }

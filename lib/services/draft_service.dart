@@ -59,22 +59,39 @@ class DraftService {
     await prefs.remove('$_pendingCommentPrefix$key');
   }
 
-  /// 保存话题发帖草稿。
-  static Future<void> saveTopicPost(String key, String content) async {
+  /// 在同一次写入中保存正文和提交 ID，重启后也能重试同一次发布。
+  static Future<void> saveTopicPost(
+    String key,
+    String content, {
+    String? id,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('$_topicPostPrefix$key', content);
+    final raw = jsonEncode({'content': content, 'id': ?id});
+    if (!await prefs.setString('topic_submission_$key', raw)) {
+      throw StateError('帖子草稿写入失败');
+    }
+    if (prefs.containsKey('$_topicPostPrefix$key')) {
+      await prefs.remove('$_topicPostPrefix$key');
+    }
   }
 
-  /// 加载话题发帖草稿，无草稿返回 null。
-  static Future<String?> loadTopicPost(String key) async {
+  static Future<({String content, String? id})?> loadTopicPost(
+    String key,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('$_topicPostPrefix$key');
+    final raw = prefs.getString('topic_submission_$key');
+    if (raw == null) {
+      final legacy = prefs.getString('$_topicPostPrefix$key');
+      return legacy == null ? null : (content: legacy, id: null);
+    }
+    final data = jsonDecode(raw) as Map<String, dynamic>;
+    return (content: data['content'] as String, id: data['id'] as String?);
   }
 
-  /// 仅在话题发帖成功后清理草稿。
   static Future<void> clearTopicPost(String key) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('$_topicPostPrefix$key');
+    await prefs.remove('topic_submission_$key');
   }
 }
 
@@ -142,6 +159,8 @@ class MomentDraftStore {
     required String feeling,
     required int? mood,
     required List<DraftPhotoItem> items,
+    String? baseId,
+    int? baseRevision,
   }) {
     final snapshot = List<DraftPhotoItem>.of(items);
     return _serialized(() async {
@@ -162,7 +181,9 @@ class MomentDraftStore {
       final saved = await prefs.setString(
         _key,
         jsonEncode({
-          'version': 2,
+          'version': 3,
+          'base_id': ?baseId,
+          'base_revision': ?baseRevision,
           'owner_id': userId,
           'feeling': feeling,
           'mood': mood,
@@ -338,6 +359,8 @@ class MomentDraftStore {
         data['mood'] as int?,
         [for (final item in result) await _prepareRestoredPhoto(item)],
         allowUnowned ? raw : null,
+        data['base_id'] as String?,
+        data['base_revision'] as int?,
       );
     } on DraftRestoreException {
       rethrow;
@@ -555,12 +578,16 @@ class DraftData {
   final int? mood;
   final List<DraftPhotoItem> photoItems;
   final String? _legacySource;
+  final String? baseId;
+  final int? baseRevision;
 
   const DraftData._(
     this.feeling,
     this.mood,
     this.photoItems,
     this._legacySource,
+    this.baseId,
+    this.baseRevision,
   );
 }
 

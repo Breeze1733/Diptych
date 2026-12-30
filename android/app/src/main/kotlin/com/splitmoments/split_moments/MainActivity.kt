@@ -3,6 +3,7 @@ package com.splitmoments.split_moments
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -44,6 +45,10 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.error("INVALID_ARGUMENT", "path is required", null)
                     }
+                }
+                "isMeteredNetwork" -> {
+                    val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    result.success(manager.isActiveNetworkMetered)
                 }
                 "getDeviceManufacturer" -> {
                     result.success(Build.MANUFACTURER ?: "")

@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -120,7 +119,18 @@ class MotionPhotoHelper {
   /// 获取或提取实况照片的 MP4 视频文件
   ///
   /// 如果存在内嵌 MP4，则返回对应的 .mp4 文件；如果是普通静态图，返回 null。
-  static Future<File?> getOrExtractMotionVideo(File file) async {
+  static Future<File?> getOrExtractMotionVideo(File file) {
+    return _extracting.putIfAbsent(
+      file.path,
+      () => _extractMotionVideo(file).whenComplete(() {
+        _extracting.remove(file.path);
+      }),
+    );
+  }
+
+  static final _extracting = <String, Future<File?>>{};
+
+  static Future<File?> _extractMotionVideo(File file) async {
     final path = file.path;
     if (_memoryCache.containsKey(path)) {
       final cachedFile = _memoryCache[path];
@@ -164,14 +174,8 @@ class MotionPhotoHelper {
       }
 
       // 2. 从原图切割后半段 MP4 字节流并保存
-      final raf = await file.open(mode: FileMode.read);
-      try {
-        await raf.setPosition(mp4Offset);
-        final mp4Bytes = await raf.read(expectedVideoSize);
-        await targetVideoFile.writeAsBytes(mp4Bytes, flush: true);
-      } finally {
-        await raf.close();
-      }
+      await file.openRead(mp4Offset, length).pipe(targetVideoFile.openWrite());
+      if (await targetVideoFile.length() != expectedVideoSize) return null;
 
       _memoryCache[path] = targetVideoFile;
       return targetVideoFile;
@@ -187,6 +191,13 @@ class MotionPhotoHelper {
     File destinationFile, {
     String? targetManufacturer,
   }) async {
+    if (await destinationFile.exists() &&
+        await FileSystemEntity.identical(
+          sourceFile.path,
+          destinationFile.path,
+        )) {
+      throw ArgumentError('实况照片必须保存到不同的文件');
+    }
     try {
       final length = await sourceFile.length();
       final mp4Offset = await _findMp4Offset(sourceFile, length);
@@ -197,10 +208,14 @@ class MotionPhotoHelper {
         return;
       }
 
-      final bytes = await sourceFile.readAsBytes();
-      final jpegBytes = bytes.sublist(0, mp4Offset);
-      final mp4Bytes = bytes.sublist(mp4Offset);
-      final videoLength = mp4Bytes.length;
+      final videoLength = length - mp4Offset;
+      final signature = await sourceFile.openRead(0, 2).first;
+      if (signature.length != 2 ||
+          signature[0] != 0xff ||
+          signature[1] != 0xd8) {
+        await sourceFile.copy(destinationFile.path);
+        return;
+      }
 
       // 判断目标机型
       final m = (targetManufacturer ?? '').toLowerCase();
@@ -260,21 +275,19 @@ class MotionPhotoHelper {
         ...xmpBytes,
       ];
 
-      // 组装新 JPEG：SOI (FF D8) + APP1 Segment + 原始 JPEG 主体 (跳过前 2 字节 SOI) + MP4 视频流
-      final builder = BytesBuilder(copy: false);
-      if (jpegBytes.length >= 2 &&
-          jpegBytes[0] == 0xFF &&
-          jpegBytes[1] == 0xD8) {
-        builder.add(jpegBytes.sublist(0, 2)); // SOI
-        builder.add(app1Segment);
-        builder.add(jpegBytes.sublist(2));
-      } else {
-        builder.add(jpegBytes);
-        builder.add(app1Segment);
+      // 保持 MP4 与 JPEG 主体原样，按流写入，避免多次分配整张照片的内存。
+      final output = destinationFile.openWrite();
+      try {
+        output.add(signature);
+        output.add(app1Segment);
+        await output.addStream(sourceFile.openRead(2, length));
+        await output.flush();
+      } finally {
+        await output.close();
       }
-      builder.add(mp4Bytes);
-
-      await destinationFile.writeAsBytes(builder.takeBytes(), flush: true);
+      if (await destinationFile.length() != length + app1Segment.length) {
+        throw const FileSystemException('实况照片写入不完整');
+      }
     } catch (_) {
       // 容错兜底：若转译异常则直接复制原图
       await sourceFile.copy(destinationFile.path);

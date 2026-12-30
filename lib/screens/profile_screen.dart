@@ -13,6 +13,7 @@ import '../services/update_service.dart';
 import '../services/network_diagnostics_service.dart';
 import '../services/cache_service.dart';
 import '../services/private_image_cache.dart';
+import '../services/image_preload_queue.dart';
 import '../utils/cache_helper.dart';
 import '../services/transfer_keep_alive.dart';
 import '../widgets/network_diagnostics_card.dart';
@@ -48,6 +49,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   String _cacheSizeText = '点击计算';
   bool _isClearingCache = false;
   bool _isCalcCache = false;
+  bool? _meteredCoverOnly;
 
   @override
   void initState() {
@@ -55,6 +57,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final user = ref.read(currentUserProvider);
     _nicknameController = TextEditingController(text: user?.nickname ?? '');
     _loadCurrentVersion();
+    _loadPreloadSetting();
+  }
+
+  Future<void> _loadPreloadSetting() async {
+    try {
+      final value = await PreloadSettings.coverOnly;
+      if (mounted) setState(() => _meteredCoverOnly = value);
+    } catch (error) {
+      debugPrint('无法读取预加载设置: $error');
+    }
+  }
+
+  Future<void> _setMeteredCoverOnly(bool value) async {
+    try {
+      if (!await PreloadSettings.setCoverOnly(value)) {
+        throw StateError('设置未写入');
+      }
+      if (mounted) setState(() => _meteredCoverOnly = value);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法保存预加载设置，请重试')));
+      }
+    }
   }
 
   Future<void> _loadCurrentVersion() async {
@@ -186,11 +212,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   // ─── 版本更新 ───
 
   Future<void> _checkUpdate() async {
-    if (_isChecking) return;
+    if (_isChecking || _isDownloading) return;
     setState(() {
       _isChecking = true;
       _updateStatus = '正在检查更新...';
-      _latestVersion = null; // 重新检查前清空，下载按钮先置灰
+      _latestVersion = null;
+      _downloadedApkPath = null;
     });
 
     try {
@@ -265,7 +292,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       if (mounted) {
         setState(() {
           _isDownloading = false;
-          _updateStatus = '下载失败，请检查网络或存储权限后重试';
+          _downloadedApkPath = null;
+          if (e is ReleaseChangedException) {
+            _latestVersion = null;
+            _updateStatus = '安装包已变化，请重新检查更新';
+          } else {
+            _updateStatus = '下载失败，请检查网络或存储权限后重试';
+          }
         });
       }
       if (apkPath != null) {
@@ -737,6 +770,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               Icons.cleaning_services_outlined,
               '缓存管理',
               hasSize ? '当前占用 $_cacheSizeText' : '管理本机的图片与日记缓存',
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('计费网络仅预加载封面', style: TextStyle(fontSize: 14)),
+              subtitle: const Text('使用移动数据等计费网络时，其他照片按需加载'),
+              value: _meteredCoverOnly ?? false,
+              onChanged: _meteredCoverOnly == null
+                  ? null
+                  : _setMeteredCoverOnly,
             ),
             const SizedBox(height: 16),
             if (isLoading)

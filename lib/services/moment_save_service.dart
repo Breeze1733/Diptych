@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/moment.dart';
-import '../utils/date_helper.dart';
 import '../utils/url_helper.dart';
 import 'api_service.dart';
 import 'cache_service.dart';
@@ -23,58 +22,46 @@ class MomentSaveService {
     if (!allowSharedArchiveEdit && await api.getSharedMoment(dateStr) != null) {
       throw const SharedModeChangedException();
     }
-    final previous =
-        existingMoment ?? await api.getMomentByDate(authorId, dateStr);
-    final finalUrls =
-        previous != null && existingMoment == null && imageUrls.isEmpty
-        ? previous.imageUrls
-        : imageUrls;
-    final String id;
-    if (previous != null) {
-      await api.updateMoment(previous.id, {
-        'image_urls': finalUrls.map(UrlHelper.imageReference).toList(),
-        'feeling': feeling,
-        'mood': mood,
-      });
-      id = previous.id;
-    } else {
-      id = await api.createMoment(
-        dateStr: dateStr,
-        authorId: authorId,
-        imageUrls: finalUrls,
-        feeling: feeling,
-        mood: mood,
-      );
-    }
+    final previous = existingMoment;
+    late Moment saved;
     try {
-      final cached = await CacheService.loadDayMoments(dateStr) ?? [];
-      final index = cached.indexWhere(
-        (m) => m['date_str'] == dateStr && m['author_id'] == authorId,
-      );
-      final now = DateHelper.toIsoString(DateTime.now());
-      final json = <String, dynamic>{
-        'id': id,
-        'date_str': dateStr,
-        'author_id': authorId,
-        'image_urls': finalUrls.map(UrlHelper.imageReference).toList(),
-        'feeling': feeling,
-        'mood': mood,
-        'updated_at': now,
-        'created_at': index >= 0
-            ? cached[index]['created_at']
-            : previous == null
-            ? now
-            : DateHelper.toIsoString(previous.createdAt),
-        'comments': index >= 0
-            ? cached[index]['comments'] ?? []
-            : previous?.comments.map((c) => c.toJson()).toList() ?? [],
-      };
-      if (index >= 0) {
-        cached[index] = json;
+      if (previous == null) {
+        saved = await api.createMoment(
+          dateStr: dateStr,
+          authorId: authorId,
+          imageUrls: imageUrls,
+          feeling: feeling,
+          mood: mood,
+        );
       } else {
-        cached.add(json);
+        final revision = previous.revision;
+        if (revision == null) {
+          throw MomentConflictException(await api.getMoment(previous.id));
+        }
+        saved = await api.updateMoment(previous.id, {
+          'image_urls': imageUrls,
+          'feeling': feeling,
+          'mood': mood,
+        }, baseRevision: revision);
       }
-      await CacheService.saveDayMoments(dateStr, cached);
+    } on MomentConflictException catch (conflict) {
+      // A previous attempt may have committed before its response timed out.
+      final latest = conflict.latest;
+      if (latest.dateStr != dateStr ||
+          latest.authorId != authorId ||
+          latest.feeling != feeling ||
+          latest.mood != mood ||
+          !listEquals(
+            latest.imageUrls,
+            imageUrls.map(UrlHelper.normalize).toList(),
+          )) {
+        rethrow;
+      }
+      saved = latest;
+    }
+    final finalUrls = saved.imageUrls;
+    try {
+      await CacheService.saveMoment(saved);
     } catch (error) {
       debugPrint('[MomentSave] 发布成功，本地缓存更新失败: $error');
     }

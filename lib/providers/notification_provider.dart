@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/app_notification.dart';
 import '../services/notification_service.dart';
 import '../utils/date_helper.dart';
@@ -9,16 +10,25 @@ import 'selected_date_provider.dart';
 /// 通知列表状态管理 Notifier
 class NotificationListNotifier extends Notifier<List<AppNotification>> {
   bool _isSyncing = false;
+  int _generation = 0;
+  bool _current(int generation) => ref.mounted && _generation == generation;
 
   @override
   List<AppNotification> build() {
+    final generation = ++_generation;
+    _isSyncing = false;
     final role = ref.watch(currentUserRoleProvider);
     if (role == null) return const [];
 
     // 初始从本地持久化秒开，并随后触发静默同步
     Future(() async {
-      final local = await NotificationService.loadLocalNotifications(role);
-      state = local;
+      try {
+        final local = await NotificationService.loadLocalNotifications(role);
+        if (!_current(generation)) return;
+        state = local;
+      } catch (_) {
+        if (!_current(generation)) return;
+      }
       await sync();
     });
 
@@ -34,14 +44,14 @@ class NotificationListNotifier extends Notifier<List<AppNotification>> {
       _isSyncing = false;
       return;
     }
+    final generation = _generation;
     final api = ref.read(apiServiceProvider);
     try {
       final knownIds = state.map((item) => item.id).toSet();
       final updated = await NotificationService.sync(role, api);
+      if (!_current(generation)) return;
       state = updated;
-      final selectedDate = DateHelper.toDateStr(
-        ref.read(selectedDateProvider),
-      );
+      final selectedDate = DateHelper.toDateStr(ref.read(selectedDateProvider));
       for (final notification in updated) {
         if (knownIds.contains(notification.id) ||
             notification.dateStr == null) {
@@ -58,39 +68,46 @@ class NotificationListNotifier extends Notifier<List<AppNotification>> {
       }
     } catch (_) {
     } finally {
-      _isSyncing = false;
+      if (_current(generation)) _isSyncing = false;
     }
   }
 
-  /// 标记单条通知已读（带乐观更新）
-  Future<void> markAsRead(String id) async {
+  Future<bool> _applyLocalChange(
+    List<AppNotification> optimistic,
+    Future<List<AppNotification>> Function(String) persist,
+  ) async {
     final role = ref.read(currentUserRoleProvider);
-    if (role == null) return;
-    // 乐观立即将该项标为已读
-    state = state
-        .map((n) => n.id == id ? n.copyWith(isRead: true) : n)
-        .toList();
-    final updated = await NotificationService.markAsRead(role, id);
-    state = updated;
+    if (role == null) return false;
+    final generation = _generation;
+    final previous = state;
+    state = optimistic;
+    try {
+      final updated = await persist(role);
+      if (!_current(generation)) return false;
+      state = updated;
+      return true;
+    } catch (_) {
+      // 仅回滚本次操作，不覆盖后续同步或其他账号的通知。
+      if (_current(generation) && identical(state, optimistic))
+        state = previous;
+      return false;
+    }
   }
 
-  /// 全部标记为已读（带乐观更新）
-  Future<void> markAllAsRead() async {
-    final role = ref.read(currentUserRoleProvider);
-    if (role == null) return;
-    // 乐观立即将所有项标为已读，避免网络或读取延迟引起界面无反应
-    state = state.map((n) => n.copyWith(isRead: true)).toList();
-    final updated = await NotificationService.markAllAsRead(role);
-    state = updated;
-  }
+  Future<bool> markAsRead(String id) => _applyLocalChange(
+    state.map((n) => n.id == id ? n.copyWith(isRead: true) : n).toList(),
+    (role) => NotificationService.markAsRead(role, id),
+  );
 
-  /// 清空本地所有通知
-  Future<void> clearAll() async {
-    final role = ref.read(currentUserRoleProvider);
-    if (role == null) return;
-    state = const [];
+  Future<bool> markAllAsRead() => _applyLocalChange(
+    state.map((n) => n.copyWith(isRead: true)).toList(),
+    NotificationService.markAllAsRead,
+  );
+
+  Future<bool> clearAll() => _applyLocalChange(const [], (role) async {
     await NotificationService.clearAll(role);
-  }
+    return const [];
+  });
 }
 
 final notificationListProvider =

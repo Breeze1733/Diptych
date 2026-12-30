@@ -8,19 +8,14 @@ import '../models/calendar_marked_dates.dart';
 import '../models/shared_moment.dart';
 import '../services/auth_session.dart';
 import '../services/cache_service.dart';
-import '../services/private_image_cache.dart';
 import '../services/image_preload_queue.dart';
 import '../utils/date_helper.dart';
-import '../services/transfer_keep_alive.dart';
 import 'auth_provider.dart';
 import 'selected_date_provider.dart';
 
 /// 后台图片预加载队列管理：
 /// 异步并行下载未缓存图片，同时持有 CPU WakeLock 和前台通知保活服务，确保切后台时网络不中断
-final _preloadQueue = ImagePreloadQueue();
-bool _isPreloadWorkerRunning = false;
-int _preloadTotalCount = 0;
-int _preloadDoneCount = 0;
+final _preloader = ImagePreloader();
 
 Future<({T? value, Object? error})> _capture<T>(Future<T>? future) async {
   try {
@@ -36,82 +31,15 @@ void preloadDayImages(List<Moment> moments) {
     for (final m in moments)
       if (m.imageUrls.isNotEmpty) m.imageUrls.first,
   };
-  _preloadImageUrls({...covers, for (final m in moments) ...m.imageUrls});
+  final all = {...covers, for (final m in moments) ...m.imageUrls};
+  _preloader.add(all, secondary: all.difference(covers));
 }
 
 void preloadSharedMomentImages(SharedMoment moment) {
-  _preloadImageUrls({
+  _preloader.add({
     for (final block in moment.blocks)
       if (block.type == SharedMomentBlockType.image) block.imageUrl,
   });
-}
-
-void _preloadImageUrls(Set<String> targetUrls) {
-  if (targetUrls.isEmpty) return;
-
-  // 异步处理，绝不阻塞 UI 渲染
-  Future(() async {
-    final cacheManager = PrivateImageCache();
-    final added = await _preloadQueue.enqueueUncached(
-      targetUrls,
-      isCached: (url) async => await cacheManager.getFileFromCache(url) != null,
-    );
-    if (added == 0) return;
-    _preloadTotalCount += added;
-
-    if (!_isPreloadWorkerRunning) {
-      _runPreloadWorker();
-    }
-  });
-}
-
-Future<void> _runPreloadWorker() async {
-  if (_isPreloadWorkerRunning) return;
-  _isPreloadWorkerRunning = true;
-
-  final cacheManager = PrivateImageCache();
-  final lease = await TransferKeepAlive.acquire(
-    title: 'Diptych 照片缓存',
-    content: '正在缓存照片...',
-  );
-  try {
-    while (_preloadQueue.hasPending) {
-      // Leave four of the six download slots available to visible photos.
-      final currentBatch = _preloadQueue.take(2);
-
-      await lease.update(
-        title: 'Diptych 照片缓存',
-        content: '正在缓存照片 ($_preloadDoneCount/$_preloadTotalCount)...',
-        maxProgress: _preloadTotalCount,
-        progress: _preloadDoneCount,
-      );
-
-      await Future.wait(
-        currentBatch.map((url) async {
-          try {
-            await cacheManager
-                .getFileStream(url, key: cacheManager.displayKey(url))
-                .drain<void>();
-          } catch (_) {
-          } finally {
-            _preloadQueue.finish(url);
-            _preloadDoneCount++;
-            await lease.update(
-              title: 'Diptych 照片缓存',
-              content: '正在缓存照片 ($_preloadDoneCount/$_preloadTotalCount)...',
-              maxProgress: _preloadTotalCount,
-              progress: _preloadDoneCount,
-            );
-          }
-        }),
-      );
-    }
-  } finally {
-    _isPreloadWorkerRunning = false;
-    _preloadTotalCount = 0;
-    _preloadDoneCount = 0;
-    await lease.release();
-  }
 }
 
 /// 解析动态列表，分出自己和对方的

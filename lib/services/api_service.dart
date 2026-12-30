@@ -10,6 +10,11 @@ import '../constants/api_config.dart';
 import '../utils/url_helper.dart';
 import 'http_request.dart';
 
+class MomentConflictException implements Exception {
+  const MomentConflictException(this.latest);
+  final Moment latest;
+}
+
 class MissingImagesException implements Exception {
   const MissingImagesException(this.urls);
   // Old servers only identify the error, so inspect local upload URLs on failure.
@@ -261,7 +266,7 @@ class ApiService {
   }
 
   /// 创建动态
-  Future<String> createMoment({
+  Future<Moment> createMoment({
     required String dateStr,
     required String authorId,
     required List<String> imageUrls,
@@ -281,17 +286,39 @@ class ApiService {
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(body),
     );
+    return _savedMoment(res);
+  }
+
+  Moment _savedMoment(http.Response res, {String? expectedId}) {
     _checkMissingImages(res);
-    final bodyDecoded = _safeDecode(res);
-    if (bodyDecoded['ok'] != true) {
-      throw Exception(bodyDecoded['error'] ?? '创建失败');
+    final body = _safeDecode(res);
+    if (res.statusCode == 409 &&
+        body['code'] == 'moment_conflict' &&
+        body['data'] is Map<String, dynamic>) {
+      throw MomentConflictException(Moment.fromJson(body['data']));
     }
-    return bodyDecoded['data']['id'].toString();
+    if (res.statusCode != 200 ||
+        body['ok'] != true ||
+        body['data'] is! Map<String, dynamic>) {
+      throw Exception(body['error'] ?? '服务器未确认日记更新');
+    }
+    final saved = Moment.fromJson(body['data']);
+    if (saved.id.isEmpty ||
+        saved.revision == null ||
+        (expectedId != null && saved.id != expectedId)) {
+      throw const FormatException('日记版本无效，请先更新后端');
+    }
+    return saved;
   }
 
   /// 更新动态
-  Future<void> updateMoment(String momentId, Map<String, dynamic> data) async {
-    final requestBody = Map<String, dynamic>.of(data);
+  Future<Moment> updateMoment(
+    String momentId,
+    Map<String, dynamic> data, {
+    required int baseRevision,
+  }) async {
+    final requestBody = Map<String, dynamic>.of(data)
+      ..['base_revision'] = baseRevision;
     if (requestBody['image_urls'] is List) {
       requestBody['image_urls'] = (requestBody['image_urls'] as List)
           .map(
@@ -305,16 +332,7 @@ class ApiService {
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(requestBody),
     );
-    _checkMissingImages(res);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception(
-        'PUT /moments/$momentId 返回 ${res.statusCode}: ${res.body}',
-      );
-    }
-    final body = _safeDecode(res);
-    if (body['ok'] != true) {
-      throw Exception(body['error'] ?? '服务器未确认日记更新');
-    }
+    return _savedMoment(res, expectedId: momentId);
   }
 
   // ─── 共写日记 ───
@@ -538,24 +556,39 @@ class ApiService {
     });
   }
 
-  // ─── 通知相关（单次请求：取出并自毁） ───
-
-  /// 获取待读通知列表（服务端读取后即自毁，超时 4 秒自动跳过防卡顿）
+  // ─── 通知相关 ───
   Future<List<AppNotification>> getPendingNotifications(String userId) async {
-    try {
-      final res = await _http.get(
-        Uri.parse('$_baseUrl/notifications?user_id=$userId'),
+    final res = await _http.get(
+      Uri.parse('$_baseUrl/notifications?user_id=$userId'),
+      timeout: const Duration(seconds: 4),
+    );
+    final body = _safeDecode(res);
+    if (res.statusCode != 200 || body['ok'] != true || body['data'] is! List) {
+      throw const FormatException('未能读取通知');
+    }
+    return (body['data'] as List).map((e) {
+      final item = AppNotification.fromJson(e as Map<String, dynamic>);
+      if (item.id.isEmpty || item.recipientId != userId) {
+        throw const FormatException('通知账号或 ID 无效');
+      }
+      return item;
+    }).toList();
+  }
+
+  Future<void> acknowledgeNotifications(String userId, List<String> ids) async {
+    for (var start = 0; start < ids.length; start += 500) {
+      final res = await _http.post(
+        Uri.parse('$_baseUrl/notifications/ack'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'user_id': userId,
+          'ids': ids.skip(start).take(500).toList(),
+        }),
         timeout: const Duration(seconds: 4),
       );
-      if (res.statusCode != 200) return [];
-      final body = _safeDecode(res);
-      if (body['ok'] != true || body['data'] == null) return [];
-      return (body['data'] as List)
-          .map((e) => AppNotification.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      // 离线/网络超时/解析异常静默返回空，不阻塞 UI、不报错
-      return [];
+      if (res.statusCode != 200 || _safeDecode(res)['ok'] != true) {
+        throw Exception('服务器未确认通知');
+      }
     }
   }
 }

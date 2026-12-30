@@ -44,12 +44,13 @@ class TopicService {
   Future<Post> createPost(
     String topicId,
     String authorId,
-    String content,
-  ) async {
+    String content, {
+    required String id,
+  }) async {
     final res = await _http.post(
       Uri.parse('$_baseUrl/topics/$topicId/posts'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'author_id': authorId, 'content': content}),
+      body: jsonEncode({'id': id, 'author_id': authorId, 'content': content}),
     );
     final body = jsonDecode(res.body);
     if (body['ok'] != true || body['data'] == null) {

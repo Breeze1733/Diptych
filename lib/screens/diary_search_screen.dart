@@ -69,11 +69,6 @@ class _DiarySearchScreenState extends ConsumerState<DiarySearchScreen> {
     _searchController.dispose();
     _focusNode.dispose();
     _debounceTimer?.cancel();
-    // 退出搜索界面彻底销毁缓存与游标
-    _hits.clear();
-    _allHits.clear();
-    _legacyNextCursor = null;
-    _sharedNextCursor = null;
     super.dispose();
   }
 
@@ -116,32 +111,13 @@ class _DiarySearchScreenState extends ConsumerState<DiarySearchScreen> {
         : generation ?? ++_searchGeneration;
     if (requestGeneration != _searchGeneration) return;
     final trimmed = query.trim();
-    if (trimmed.isEmpty) {
-      if (!mounted) return;
-      setState(() {
-        _keyword = '';
-        _hits.clear();
-        _allHits.clear();
-        _visibleCount = 0;
-        _isSearching = false;
-        _isLoadingMore = false;
-        _legacyHasMore = false;
-        _sharedHasMore = false;
-        _legacyNextCursor = null;
-        _sharedNextCursor = null;
-        _errorMessage = null;
-        _partialErrorMessage = null;
-      });
-      return;
-    }
-
     if (!isLoadMore) {
       setState(() {
         _keyword = trimmed;
-        _hits.clear();
-        _allHits.clear();
+        _hits = [];
+        _allHits = [];
         _visibleCount = 0;
-        _isSearching = true;
+        _isSearching = trimmed.isNotEmpty;
         _isLoadingMore = false;
         _legacyHasMore = false;
         _sharedHasMore = false;
@@ -150,6 +126,7 @@ class _DiarySearchScreenState extends ConsumerState<DiarySearchScreen> {
         _errorMessage = null;
         _partialErrorMessage = null;
       });
+      if (trimmed.isEmpty) return;
     } else {
       if (_isLoadingMore || _isSearching || !_hasMore || trimmed != _keyword) {
         return;
